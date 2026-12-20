@@ -213,7 +213,7 @@ local SKINS = {
     { key = "glass", label = "Glass", tip = "A see-through panel with a light border." },
     { key = "theme", label = "Theme", tip = "A rounded panel with a border in your theme's color." },
     { key = "none",  label = "None",  tip = "No background: outlined text straight on the game." },
-    { key = "minimal", label = "Minimal", tip = "One pill per spec, stacked: its best Solo Shuffle or Blitz rating and ladder rank, no names." },
+    { key = "minimal", label = "Minimal", tip = "One pill per spec, stacked: every character and spec you turn on in Characters, each with its Solo Shuffle or Blitz rating and ladder rank, no names." },
 }
 local PANEL_CORNER = 8
 
@@ -1992,7 +1992,11 @@ local function OverlayEntries()
     return entries
 end
 
--- The Minimal skin's preview: its top two pills
+-- The Minimal skin's preview: every pill the overlay shows (the characters
+-- and specs switched on in Characters), shrunk to fit the stage. Past
+-- PREVIEW_MIN_SCALE the rest are counted in the caption instead.
+local PREVIEW_STAGE_H, PREVIEW_MIN_SCALE = 112, 0.5
+
 local function PaintPillPreview(p)
     p.headName:Hide()
     for _, fs in ipairs(p.headCols) do fs:Hide() end
@@ -2003,8 +2007,17 @@ local function PaintPillPreview(p)
     PaintSkinPanel(p.fill, p.ring)   -- hides the panel
 
     local items = SpecPillItems(OverlayEntries())
-    while #items > 2 do table.remove(items) end
+    local total = #items
+    local room = (PREVIEW_STAGE_H - 12) / PREVIEW_MIN_SCALE
+    local fits = math.max(1, math.floor((room + SPEC_PILL_GAP) / (SPEC_PILL_H + SPEC_PILL_GAP)))
+    while #items > fits do table.remove(items) end
     local width, height = LayoutSpecPills(p, p.pills, items)
+    p:SetScale(math.min(1, (PREVIEW_STAGE_H - 12) / math.max(height, 1)))
+    if p.caption then
+        p.caption:SetText(total > #items
+            and string.format("Live preview (+%d more on the overlay)", total - #items)
+            or "Live preview")
+    end
     if #items == 0 then
         StyleCompactText(p.headName, 11)
         p.headName:ClearAllPoints()
@@ -2025,6 +2038,8 @@ local function PaintPreview(p)
         return
     end
     for _, pill in ipairs(p.pills) do pill:Hide() end
+    p:SetScale(1)
+    if p.caption then p.caption:SetText("Live preview") end
 
     local cols = {}
     local showRatings = PVPHUB_SETTINGS.compactMode.showRatings
@@ -2088,13 +2103,14 @@ local function BuildAppearancePage(f, page, width)
     -- The preview on a grey stand-in for the game behind the overlay
     local stage = CreateFrame("Frame", nil, page)
     stage:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)
-    stage:SetSize(width, 112)
+    stage:SetSize(width, PREVIEW_STAGE_H)
     UI.CreatePanel(stage, "fill", "BACKGROUND", 0, 10):SetVertexColor(0.25, 0.27, 0.32, 1)
     local preview = CreatePreview(stage)
     preview:SetPoint("CENTER")
     local caption = SettingsText(page, 11, SET_MUTED)
     caption:SetPoint("TOP", stage, "BOTTOM", 0, -5)
     caption:SetText("Live preview")
+    preview.caption = caption
 
     -- Skin
     local skinLabel = SettingsText(page, 12, SET_MUTED)
