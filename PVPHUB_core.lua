@@ -4004,6 +4004,10 @@ local function HideCharacterTooltip()
 end
 
 local function GetRatingColor(rating)
+    -- "Plain Rating Colors" setting: every rating in white, no tier colors
+    if PVPHUB_SETTINGS and PVPHUB_SETTINGS.plainRatingColors then
+        return "|cffffffff"
+    end
     -- Everything below 1800: white
     if rating < 1800 then
         return "|cffffffff"
@@ -9363,12 +9367,31 @@ SlashCmdList["PVPHUB"] = function(msg)
             end)
             qtOutlineCheckbox:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
+            -- Hide the hover tooltip on the queue timer rows
+            if PVPHUB_SETTINGS.queueTimer.hideTooltip == nil then PVPHUB_SETTINGS.queueTimer.hideTooltip = false end
+            local qtHideTooltipCheckbox = CreateFrame("CheckButton", nil, qtContent, "InterfaceOptionsCheckButtonTemplate")
+            qtHideTooltipCheckbox:SetPoint("TOPLEFT", qtOutlineCheckbox, "BOTTOMLEFT", 0, -2)
+            qtHideTooltipCheckbox.Text:SetText("Hide Hover Tooltip")
+            qtHideTooltipCheckbox.tooltipText = "Don't show a tooltip when hovering over the queue timer"
+            qtHideTooltipCheckbox:SetChecked(PVPHUB_SETTINGS.queueTimer.hideTooltip)
+            qtHideTooltipCheckbox:SetScript("OnClick", function(self)
+                if not PVPHUB_SETTINGS.queueTimer then PVPHUB_SETTINGS.queueTimer = {} end
+                PVPHUB_SETTINGS.queueTimer.hideTooltip = self:GetChecked() and true or false
+            end)
+            qtHideTooltipCheckbox:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+                GameTooltip:SetText("Hide Hover Tooltip", 1, 1, 1)
+                GameTooltip:AddLine("Don't show the match history or \"No estimate\" tooltip when hovering over the queue timer", 0.7, 0.7, 0.7, true)
+                GameTooltip:Show()
+            end)
+            qtHideTooltipCheckbox:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
             -- Match Ready Sound dropdown
             if PVPHUB_SETTINGS.queueTimer.readySound == nil then
                 PVPHUB_SETTINGS.queueTimer.readySound = "PvP Queue Ready"
             end
             local qtSoundLabel = qtContent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-            qtSoundLabel:SetPoint("TOPLEFT", qtOutlineCheckbox, "BOTTOMLEFT", 0, -8)
+            qtSoundLabel:SetPoint("TOPLEFT", qtHideTooltipCheckbox, "BOTTOMLEFT", 0, -8)
             qtSoundLabel:SetText("Match Ready Sound:")
             qtSoundLabel:SetTextColor(0.85, 0.85, 0.85, 1)
 
@@ -9857,6 +9880,27 @@ SlashCmdList["PVPHUB"] = function(msg)
                 ApplyWindowGlowVisibility(f)
             end)
 
+            -- Plain Rating Colors checkbox: all ratings in white
+            local plainRatingsCheckbox = CreateFrame("CheckButton", nil, appContent, "InterfaceOptionsCheckButtonTemplate")
+            plainRatingsCheckbox:SetPoint("TOPLEFT", windowGlowCheckbox, "BOTTOMLEFT", 0, -2)
+            plainRatingsCheckbox.Text:SetText("Plain Rating Colors")
+            plainRatingsCheckbox.tooltipText = "Show every rating in white instead of coloring it by rating"
+            plainRatingsCheckbox:SetChecked(PVPHUB_SETTINGS.plainRatingColors or false)
+            plainRatingsCheckbox:SetScript("OnClick", function(self)
+                PVPHUB_SETTINGS.plainRatingColors = self:GetChecked() and true or false
+                if PVPHUB.compactWindow and PVPHUB.compactWindow:IsShown() and PVPHUB.UpdateCompactWindow then
+                    PVPHUB:UpdateCompactWindow()
+                end
+            end)
+            plainRatingsCheckbox:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+                GameTooltip:SetText("Plain Rating Colors", 1, 1, 1)
+                GameTooltip:AddLine("Shows every rating in white instead of the green, blue, purple and orange rating colors", 0.7, 0.7, 0.7, true)
+                GameTooltip:AddLine("Applies to the main window, cards, Season tab, Streamer Mode and tooltips", 0.7, 0.7, 0.7, true)
+                GameTooltip:Show()
+            end)
+            plainRatingsCheckbox:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
             -- ============================================================
             -- SECTION: ADVANCED
             -- ============================================================
@@ -10036,7 +10080,7 @@ SlashCmdList["PVPHUB"] = function(msg)
                     return 100
                 end
                 sDisp.contentHeight  = MeasureHeight(dispContent,  enableGroupsCheckbox, goldThresholdBox)
-                sApp.contentHeight   = MeasureHeight(appContent,   historyLabel, historySlider, windowGlowCheckbox)
+                sApp.contentHeight   = MeasureHeight(appContent,   historyLabel, historySlider, plainRatingsCheckbox)
                 sNotif.contentHeight = MeasureHeight(notifContent, disableHonorWarningsCheckbox, disablePrintCheckbox)
                 sQT.contentHeight    = MeasureHeight(qtContent,    qtOpacityLabel, qtOpacitySlider, qtPlaySoundBtn)
                 sAdv.contentHeight   = MeasureHeight(advContent,   disableStreamerModeCheckbox, resetButton)

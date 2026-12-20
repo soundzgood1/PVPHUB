@@ -875,6 +875,10 @@ function PVPHUB.QueueTimer:CreateFrame()
         -- Match history tooltip on hover (rated brackets only, beside the
         -- row), and under the row why there's no average wait
         row:SetScript("OnEnter", function(self)
+            -- "Hide Hover Tooltip" setting
+            if PVPHUB_SETTINGS and PVPHUB_SETTINGS.queueTimer and PVPHUB_SETTINGS.queueTimer.hideTooltip then
+                return
+            end
             if self.currentDisplayName and PVPHUB.ShowQueueBracketTooltip then
                 PVPHUB:ShowQueueBracketTooltip(self, self.currentDisplayName)
             end
@@ -1815,6 +1819,9 @@ queueEventFrame:SetScript("OnEvent", function(self, event, arg1)
         end
         if PVPHUB_SETTINGS.queueTimer.hideInInstances == nil then
             PVPHUB_SETTINGS.queueTimer.hideInInstances = true
+        end
+        if PVPHUB_SETTINGS.queueTimer.hideTooltip == nil then
+            PVPHUB_SETTINGS.queueTimer.hideTooltip = false
         end
         if PVPHUB_SETTINGS.queueTimer.queuedIndicator == nil then
             PVPHUB_SETTINGS.queueTimer.queuedIndicator = "dots"
