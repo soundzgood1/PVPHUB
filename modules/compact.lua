@@ -1992,10 +1992,10 @@ local function OverlayEntries()
     return entries
 end
 
--- The Minimal skin's preview: every pill the overlay shows (the characters
--- and specs switched on in Characters), shrunk to fit the stage. Past
--- PREVIEW_MIN_SCALE the rest are counted in the caption instead.
-local PREVIEW_STAGE_H, PREVIEW_MIN_SCALE = 112, 0.5
+-- The Minimal skin's preview: the overlay's first PREVIEW_MAX_PILLS pills
+-- (from the characters and specs switched on in Characters), shrunk to fit
+-- the stage; the rest are counted in the caption. The overlay shows them all.
+local PREVIEW_STAGE_H, PREVIEW_MAX_PILLS = 112, 3
 
 local function PaintPillPreview(p)
     p.headName:Hide()
@@ -2008,9 +2008,7 @@ local function PaintPillPreview(p)
 
     local items = SpecPillItems(OverlayEntries())
     local total = #items
-    local room = (PREVIEW_STAGE_H - 12) / PREVIEW_MIN_SCALE
-    local fits = math.max(1, math.floor((room + SPEC_PILL_GAP) / (SPEC_PILL_H + SPEC_PILL_GAP)))
-    while #items > fits do table.remove(items) end
+    while #items > PREVIEW_MAX_PILLS do table.remove(items) end
     local width, height = LayoutSpecPills(p, p.pills, items)
     p:SetScale(math.min(1, (PREVIEW_STAGE_H - 12) / math.max(height, 1)))
     if p.caption then
