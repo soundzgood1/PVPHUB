@@ -176,17 +176,47 @@ local COMPACT_BRACKET_ORDER = {
     { key = "ratingShuffle", name = "Shuffle", icon = "|TInterface\\Icons\\ability_dualwield:16|t" },
     { key = "ratingBlitz",   name = "Blitz",   icon = "|TInterface\\Icons\\achievement_bg_killxenemies_generalsroom:16|t" },
     { key = "ratingRBG",     name = "RBG",     icon = "|TInterface\\Icons\\achievement_pvp_a_15:16|t" },
+    -- Not a bracket: the row's best ladder rank (RowLadderRank). Streamer
+    -- Mode only, off until switched on in its Brackets page.
+    { key = "rank",          name = "Rank",    icon = "|TInterface\\Icons\\Achievement_FeatsOfStrength_Gladiator_01:16|t" },
 }
--- Streamer Mode only, off until switched on in its Brackets page: each
--- rating column shows its own bracket's ladder rank after the rating
--- ("2880 #84"), in the row's spec for Shuffle and Blitz.
 local RANK_KEY = "rank"
 
-local function RankSuffix(charKey, bracketKey, specID)
-    if not (PVPHUB_SETTINGS.compactMode.showRatings or {})[RANK_KEY] then return "" end
-    local rank = PVPHUB.GetLadderRank and PVPHUB.GetLadderRank(charKey, bracketKey, specID)
-    if not rank then return "" end
-    return " |cffffd100#" .. BreakUpLargeNumbers(rank) .. "|r"
+-- The best (lowest) ladder rank a row of the overlay has, and the bracket
+-- it's in: over the rating columns switched on (all five when none is),
+-- for Shuffle and Blitz in the row's spec (its pinned spec, else the one
+-- its rating cells show). nil without a saved rank.
+local function RowLadderRank(charKey, data, pinnedSpecID)
+    if not PVPHUB.GetLadderRank then return nil end
+    local showRatings = PVPHUB_SETTINGS.compactMode.showRatings or {}
+    local keys = {}
+    for _, bracket in ipairs(COMPACT_BRACKET_ORDER) do
+        if bracket.key ~= RANK_KEY and showRatings[bracket.key] then keys[#keys + 1] = bracket.key end
+    end
+    if #keys == 0 then
+        for _, bracket in ipairs(COMPACT_BRACKET_ORDER) do
+            if bracket.key ~= RANK_KEY then keys[#keys + 1] = bracket.key end
+        end
+    end
+    local bestRank, bestKey
+    for _, key in ipairs(keys) do
+        local specID
+        if key == "ratingShuffle" or key == "ratingBlitz" then
+            specID = pinnedSpecID
+            if not specID then
+                specID = select(2, GetShuffleDisplayInfo(data, charKey, key))
+            end
+            specID = specID or data.specID or data.lastActiveSpecID
+        end
+        local rank = PVPHUB.GetLadderRank(charKey, key, specID)
+        if rank and (not bestRank or rank < bestRank) then bestRank, bestKey = rank, key end
+    end
+    return bestRank, bestKey
+end
+
+local function RankCellText(rank)
+    if rank then return "|cffffd100#" .. BreakUpLargeNumbers(rank) .. "|r" end
+    return "|cff555555-|r"
 end
 local GetFullName                   = PVPHUB._GetFullName
 local PVPHubPrint                   = PVPHUB._PVPHubPrint
@@ -1077,6 +1107,14 @@ local function AcquireCompactRow(index)
         hoverBtn:SetFrameLevel(row:GetFrameLevel() + 5)
         hoverBtn:SetScript("OnEnter", function(self)
             row.hoverBG:Show()
+            if bracket.key == RANK_KEY then
+                -- The rank's bracket's tooltip, which lists its ranks
+                local key = row.rankBracketKey
+                if key and row.data then
+                    ShowPVPHUBRatingTooltip(self, row.charKey, key, row.data[key])
+                end
+                return
+            end
             local value = row.data and row.data[bracket.key]
             if HasRatingToShow(value) then
                 ShowPVPHUBRatingTooltip(self, row.charKey, bracket.key, value)
@@ -1158,7 +1196,19 @@ local function ConfigureCompactRow(row, charKey, data, yOffset, pinnedSpecID, is
     local showRatings = PVPHUB_SETTINGS.compactMode and PVPHUB_SETTINGS.compactMode.showRatings
     for i, bracket in ipairs(COMPACT_BRACKET_ORDER) do
         local slot = row.slots[i]
-        if showRatings and showRatings[bracket.key] then
+        if bracket.key == RANK_KEY then
+            local shown = showRatings and showRatings[RANK_KEY]
+            if shown then
+                local rank, key = RowLadderRank(charKey, data, pinnedSpecID)
+                row.rankBracketKey = key
+                slot.text:SetText(RankCellText(rank))
+                StyleCompactText(slot.text, 11)
+            end
+            slot.text:SetShown(shown and true or false)
+            slot.hoverBtn:SetShown(shown and true or false)
+            slot.pill:Hide()
+            slot.star:Hide()
+        elseif showRatings and showRatings[bracket.key] then
             -- On a pinned-spec row, the per-spec brackets (Shuffle/Blitz) show
             -- THAT spec's rating specifically. 2v2/3v3/RBG aren't spec-specific
             -- to begin with, so they render exactly like the default row.
@@ -1188,9 +1238,6 @@ local function ConfigureCompactRow(row, charKey, data, yOffset, pinnedSpecID, is
                 display = "|cff666666^|r"
             else
                 display = GetRatingColor(currentRating) .. (currentRating > 0 and currentRating or "-") .. "|r"
-                if currentRating > 0 then
-                    display = display .. RankSuffix(charKey, bracket.key, shownSpecID)
-                end
                 -- Recent change after a match, shown as a pill: "1843 (+18)"
                 delta, changeAge, changeAt = PVPHUB.GetRecentRatingChange(charKey, bracket.key, shownSpecID)
             end
@@ -1772,8 +1819,7 @@ local BRACKET_TILES = {
     { key = "ratingShuffle", name = "Solo Shuffle", icon = "Interface\\Icons\\ability_dualwield" },
     { key = "ratingBlitz",   name = "Blitz",        icon = "Interface\\Icons\\achievement_bg_killxenemies_generalsroom" },
     { key = "ratingRBG",     name = "Rated BG",     icon = "Interface\\Icons\\achievement_pvp_a_15" },
-    -- Not a column: adds each column's ladder rank (RankSuffix)
-    { key = "rank",          name = "Ladder rank",  icon = "Interface\\Icons\\Achievement_FeatsOfStrength_Gladiator_01" },
+    { key = "rank",          name = "Rank",         icon = "Interface\\Icons\\Achievement_FeatsOfStrength_Gladiator_01" },
 }
 
 -- The overlay's font choices: the game's own fonts, then LibSharedMedia's.
@@ -2060,10 +2106,11 @@ local function PaintPreview(p)
     for _, bracket in ipairs(COMPACT_BRACKET_ORDER) do
         if showRatings[bracket.key] and #cols < 3 then cols[#cols + 1] = bracket end
     end
+    -- The Rank column, when on, always gets a place in the preview
+    local rankBracket = COMPACT_BRACKET_ORDER[#COMPACT_BRACKET_ORDER]
+    if showRatings[RANK_KEY] and cols[#cols] ~= rankBracket then cols[#cols] = rankBracket end
     local chars = PreviewCharacters()
-    -- Wider columns while they carry ranks ("2880 #84")
-    local colW = showRatings[RANK_KEY] and 88 or PREVIEW_COL_W
-    local width = 10 + PREVIEW_NAME_W + #cols * colW + 10
+    local width = 10 + PREVIEW_NAME_W + #cols * PREVIEW_COL_W + 10
     p:SetSize(width, 12 + PREVIEW_ROW_H * (1 + #chars))
     PaintSkinPanel(p.fill, p.ring)
 
@@ -2075,7 +2122,7 @@ local function PaintPreview(p)
         fs:SetJustifyH(justify)
         fs:Show()
     end
-    local function ColumnX(i) return 10 + PREVIEW_NAME_W + (i - 1) * colW end
+    local function ColumnX(i) return 10 + PREVIEW_NAME_W + (i - 1) * PREVIEW_COL_W end
 
     Line(p.headName, 10, 13, 0, PREVIEW_NAME_W - 8, "LEFT")
     p.headName:SetText("Character")
@@ -2083,7 +2130,7 @@ local function PaintPreview(p)
     for i, fs in ipairs(p.headCols) do
         local bracket = cols[i]
         if bracket then
-            Line(fs, 10, ColumnX(i), 0, colW - 8, "RIGHT")
+            Line(fs, 10, ColumnX(i), 0, PREVIEW_COL_W - 8, "RIGHT")
             fs:SetText(bracket.name)
             fs:SetTextColor(unpack(HEADER_TEXT))
         else
@@ -2103,10 +2150,12 @@ local function PaintPreview(p)
         for i, fs in ipairs(row.cells) do
             local bracket = shown and cols[i]
             if bracket then
-                Line(fs, 11, ColumnX(i), r, colW - 8, "RIGHT")
-                local rating, specID = GetShuffleDisplayInfo(entry.data, entry.key, bracket.key)
-                fs:SetText(RatingText(rating)
-                    .. ((rating or 0) > 0 and RankSuffix(entry.key, bracket.key, specID) or ""))
+                Line(fs, 11, ColumnX(i), r, PREVIEW_COL_W - 8, "RIGHT")
+                if bracket.key == RANK_KEY then
+                    fs:SetText(RankCellText((RowLadderRank(entry.key, entry.data))))
+                else
+                    fs:SetText(RatingText((GetShuffleDisplayInfo(entry.data, entry.key, bracket.key))))
+                end
             else
                 fs:Hide()
             end
