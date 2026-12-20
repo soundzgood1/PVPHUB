@@ -213,7 +213,8 @@ local SKINS = {
     { key = "glass", label = "Glass", tip = "A see-through panel with a light border." },
     { key = "theme", label = "Theme", tip = "A rounded panel with a border in your theme's color." },
     { key = "none",  label = "None",  tip = "No background: outlined text straight on the game." },
-    { key = "minimal", label = "Minimal", tip = "One pill per spec, stacked: every character and spec you turn on in Characters, each with its Solo Shuffle or Blitz rating and ladder rank, no names." },
+    -- Shown as "Solo Ranks"; the key stays "minimal" so saved choices keep working
+    { key = "minimal", label = "Solo Ranks", tip = "Only Solo Shuffle and Blitz: one pill per spec, stacked, with its rating and ladder rank, for every character and spec you turn on in Characters. No names." },
 }
 local PANEL_CORNER = 8
 
@@ -239,7 +240,7 @@ local function PaintSkinPanel(fill, ring)
     local skin = CompactSkin()
     local c = PVPHUB_SETTINGS.compactMode.backgroundColor or UI_CONSTANTS.COLORS.COMPACT_BG
     local alpha = c[4] or 0.8
-    -- Minimal has no panel: each of its pills has its own (PaintSpecPill)
+    -- Solo Ranks has no panel: each of its pills has its own (PaintSpecPill)
     fill:SetShown(skin ~= "none" and skin ~= "minimal")
     fill:SetVertexColor(c[1], c[2], c[3], skin == "glass" and alpha * 0.55 or alpha)
     ring:SetShown(skin == "glass" or skin == "theme")
@@ -272,7 +273,7 @@ local function StyleCompactText(fs, size)
 end
 
 -- --------------------------------------------------------------------------
--- Minimal skin
+-- Solo Ranks skin (key "minimal")
 -- --------------------------------------------------------------------------
 -- One pill per spec on the overlay, stacked: the spec's icon and its
 -- highest rating in Solo Shuffle or Blitz (the brackets rated per spec),
@@ -375,7 +376,7 @@ end
 
 -- Keeps the floating toolbar on screen: under the overlay's left edge, or
 -- its right edge when it would run off the right side of the screen (it's
--- wider than the Minimal skin's overlay), and above the overlay when
+-- wider than the Solo Ranks skin's overlay), and above the overlay when
 -- there's no room below. The overlay itself is clamped to the screen.
 local TOOLBAR_GAP = 4
 
@@ -426,7 +427,7 @@ end
 
 -- The Skin choice in the settings: the skins side by side, the chosen one
 -- on a pill in the theme's color. picker.onChange runs after a change.
-local SKIN_BUTTON_W, SKIN_BUTTON_H = 76, 24
+local SKIN_BUTTON_W, SKIN_BUTTON_H = 82, 24   -- room for "Solo Ranks"
 
 local function CreateSkinPicker(parent)
     local UI = PVPHUB.UI
@@ -1637,7 +1638,7 @@ local function UpdateCompactWindowImpl()
         end
     end
 
-    -- Minimal skin: a pill per spec instead of the table
+    -- Solo Ranks skin: a pill per spec instead of the table
     local cw = PVPHUB.compactWindow
     local minimal = CompactSkin() == "minimal"
     cw.pillPool = cw.pillPool or {}
@@ -1992,7 +1993,7 @@ local function OverlayEntries()
     return entries
 end
 
--- The Minimal skin's preview: the overlay's first PREVIEW_MAX_PILLS pills
+-- The Solo Ranks skin's preview: the overlay's first PREVIEW_MAX_PILLS pills
 -- (from the characters and specs switched on in Characters), shrunk to fit
 -- the stage; the rest are counted in the caption. The overlay shows them all.
 local PREVIEW_STAGE_H, PREVIEW_MAX_PILLS = 112, 3
@@ -2147,7 +2148,7 @@ local function BuildAppearancePage(f, page, width)
         local function Apply(r, g, b, a)
             cm.backgroundColor = { r, g, b, a }
             PaintCompactShell()
-            -- The Minimal skin's pills are filled with it too
+            -- The Solo Ranks skin's pills are filled with it too
             local cw = PVPHUB.compactWindow
             for _, pill in ipairs(cw and cw.pillPool or {}) do
                 pill.fill:SetVertexColor(r, g, b, a or 0.8)
