@@ -2016,23 +2016,24 @@ local function CompactFontList()
     return list
 end
 
--- A character's best current-season rating in any bracket
+-- A character's best current-season rating in any bracket, and which one
+-- (its key, nil without a rating)
 local function BestRating(data)
     if not data or (PVPHUB._IsSeasonDataCurrent and not PVPHUB._IsSeasonDataCurrent(data)) then
         return 0
     end
-    local best = 0
+    local best, bestKey = 0, nil
     for _, bracket in ipairs(COMPACT_BRACKET_ORDER) do
         local value = data[bracket.key]
         if type(value) == "number" then
-            best = math.max(best, value)
+            if value > best then best, bestKey = value, bracket.key end
         elseif type(value) == "table" then
             for _, v in pairs(value) do
-                if type(v) == "number" then best = math.max(best, v) end
+                if type(v) == "number" and v > best then best, bestKey = v, bracket.key end
             end
         end
     end
-    return best
+    return best, bestKey
 end
 
 local function RatingText(rating)
@@ -2501,6 +2502,11 @@ local function CharacterRow(parent)
     r.rating = SettingsText(r, 12)
     r.rating:SetJustifyH("RIGHT")
     r.rating:SetPoint("RIGHT", r, "RIGHT", -48, 0)
+    -- The bracket the rating is from, in a column of its own
+    r.bracketIcon = r:CreateTexture(nil, "ARTWORK")
+    r.bracketIcon:SetSize(16, 16)
+    r.bracketIcon:SetPoint("RIGHT", r, "RIGHT", -92, 0)
+    r.bracketIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     r.line = r:CreateTexture(nil, "BACKGROUND")
     r.line:SetColorTexture(1, 1, 1, 0.06)
     r.line:SetHeight(1)
@@ -2514,8 +2520,8 @@ end
 
 -- kind: "char" (a switch), "head" (a character with spec rows, no switch)
 -- or "spec" (indented, with the spec's icon). Character names are in their
--- class color.
-local function PaintCharacterRow(r, kind, color, name, sub, rating)
+-- class color. bracketKey: the bracket the rating is from, for its icon.
+local function PaintCharacterRow(r, kind, color, name, sub, rating, bracketKey)
     r.icon:SetShown(kind == "spec")
     r.switch:SetShown(kind ~= "head")
     r.hl:SetAlpha(kind == "head" and 0 or 1)
@@ -2532,6 +2538,13 @@ local function PaintCharacterRow(r, kind, color, name, sub, rating)
     r.name:SetText(name)
     r.sub:SetText(sub or "")
     r.rating:SetText(rating or "")
+    r.bracketIcon:Hide()
+    for _, tile in ipairs(BRACKET_TILES) do
+        if tile.key == bracketKey then
+            r.bracketIcon:SetTexture(tile.icon)
+            r.bracketIcon:Show()
+        end
+    end
 end
 
 local function BuildCharactersPage(f, page, width)
@@ -2637,7 +2650,8 @@ local function BuildCharactersPage(f, page, width)
                 -- No rated spec yet: one switch, the row follows the
                 -- current spec
                 local r = NextRow("char")
-                PaintCharacterRow(r, "char", color, name, realm, RatingText(BestRating(data)))
+                local best, bestKey = BestRating(data)
+                PaintCharacterRow(r, "char", color, name, realm, RatingText(best), bestKey)
                 local selected = false
                 for _, k in ipairs(cm.selectedChars) do
                     if k == key then selected = true; break end
@@ -2663,10 +2677,10 @@ local function BuildCharactersPage(f, page, width)
                         for specID, rating in pairs(bracketData) do
                             if rating and rating > 0 then
                                 if not bySpec[specID] then
-                                    bySpec[specID] = { specID = specID, best = rating }
+                                    bySpec[specID] = { specID = specID, best = rating, bracketKey = bracketKey }
                                     specs[#specs + 1] = bySpec[specID]
                                 elseif rating > bySpec[specID].best then
-                                    bySpec[specID].best = rating
+                                    bySpec[specID].best, bySpec[specID].bracketKey = rating, bracketKey
                                 end
                             end
                         end
@@ -2687,7 +2701,7 @@ local function BuildCharactersPage(f, page, width)
                     if key == current and spec.specID == currentSpec then
                         specName = specName .. " |TInterface\\Common\\Indicator-Green:10|t"
                     end
-                    PaintCharacterRow(r, "spec", color, specName, nil, RatingText(spec.best))
+                    PaintCharacterRow(r, "spec", color, specName, nil, RatingText(spec.best), spec.bracketKey)
                     r.switch:SetChecked(pins and pins[spec.specID] and true or false)
                     r.line:SetShown(i == #specs)
                     r.onToggle = function(on)
