@@ -1949,14 +1949,13 @@ end
 -- Characters, Brackets, Behavior) and the chosen page beside it. The last
 -- page opened is remembered (PVPHUB_SETTINGS.compactSettingsPage).
 
-local SET_W, SET_H   = 640, 480
+local SET_W, SET_H   = 720, 480
 local SET_HEADER_H   = 52
 local SET_SIDEBAR_W  = 164
 local SET_PAD        = 20
 local SET_FONT       = "Fonts\\FRIZQT__.TTF"
 local SET_TEXT       = { 0.93, 0.92, 0.95 }
 local SET_MUTED      = { 0.62, 0.61, 0.68 }
-local CHAR_ROW_H, SPEC_ROW_H = 34, 28
 
 local SETTINGS_PAGES = {
     { key = "appearance", label = "Appearance", icon = "Interface\\Icons\\Ability_Hunter_EagleEye" },
@@ -2016,40 +2015,28 @@ local function CompactFontList()
     return list
 end
 
--- A character's best current-season rating in any bracket, and which one
--- (its key, nil without a rating)
+-- A character's best current-season rating in any bracket
 local function BestRating(data)
     if not data or (PVPHUB._IsSeasonDataCurrent and not PVPHUB._IsSeasonDataCurrent(data)) then
         return 0
     end
-    local best, bestKey = 0, nil
+    local best = 0
     for _, bracket in ipairs(COMPACT_BRACKET_ORDER) do
         local value = data[bracket.key]
         if type(value) == "number" then
-            if value > best then best, bestKey = value, bracket.key end
+            best = math.max(best, value)
         elseif type(value) == "table" then
             for _, v in pairs(value) do
-                if type(v) == "number" and v > best then best, bestKey = v, bracket.key end
+                if type(v) == "number" then best = math.max(best, v) end
             end
         end
     end
-    return best, bestKey
+    return best
 end
 
 local function RatingText(rating)
     if rating and rating > 0 then return GetRatingColor(rating) .. rating .. "|r" end
     return "|cff555555-|r"
-end
-
--- On the overlay: picked (no rated spec yet) or with a pinned spec
-local function IsOnOverlay(charKey)
-    local cm = PVPHUB_SETTINGS.compactMode
-    local pins = cm.pinnedSpecs and cm.pinnedSpecs[charKey]
-    if pins and next(pins) then return true end
-    for _, key in ipairs(cm.selectedChars) do
-        if key == charKey then return true end
-    end
-    return false
 end
 
 local function SettingsText(parent, size, color)
@@ -2478,72 +2465,180 @@ end
 -- --------------------------------------------------------------------------
 -- Characters page
 -- --------------------------------------------------------------------------
--- Every character with a switch for the overlay. A character with a rated
--- spec lists those specs under it, each with its own switch (pinned specs,
--- see PromoteToMultiSpecIfNeeded); one without shows as a single row that
--- follows its current spec. Rows are pooled.
+-- Every spec that can be on the overlay as a row with its switch, in two
+-- sections: "Show" (switched on) and "Not shown", each best rating first.
+-- A character with a rated spec has a row per rated spec (pinned specs, see
+-- PromoteToMultiSpecIfNeeded); one without has a single row that follows
+-- its current spec. A character's rows stay together: the first has its
+-- name, the ones under it only their spec. All five brackets are columns;
+-- 2v2, 3v3 and RBG belong to the character, so the rows under the first
+-- show "^" for them, as on the overlay. Rows are pooled.
+
+local LIST_ROW_H, LIST_SUB_H, LIST_SECTION_H = 38, 28, 30
+local LIST_COL_W, LIST_SWITCH_W = 44, 46
+
+-- The center of a bracket's column, from the row's right edge
+local function ListColumnX(i)
+    return -(LIST_SWITCH_W + (#COMPACT_BRACKET_ORDER - i) * LIST_COL_W + LIST_COL_W / 2)
+end
 
 local function CharacterRow(parent)
     local r = CreateFrame("Button", nil, parent)
+    -- The class color, fading out to the right
+    r.tint = r:CreateTexture(nil, "BACKGROUND")
+    r.tint:SetAllPoints()
+    r.tint:SetColorTexture(1, 1, 1, 1)
     r.hl = r:CreateTexture(nil, "HIGHLIGHT")
     r.hl:SetAllPoints()
-    r.hl:SetColorTexture(1, 1, 1, 0.03)
+    r.hl:SetColorTexture(1, 1, 1, 0.04)
     r.icon = r:CreateTexture(nil, "ARTWORK")
-    r.icon:SetSize(18, 18)
-    r.icon:SetPoint("LEFT", r, "LEFT", 26, 0)
     r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.icon:SetPoint("CENTER", r, "LEFT", 21, 0)
     r.name = SettingsText(r, 13)
-    r.sub = SettingsText(r, 11, SET_MUTED)
-    r.sub:SetPoint("LEFT", r.name, "RIGHT", 8, -1)
+    r.sub = SettingsText(r, 11, { 0.76, 0.75, 0.81 })
+    r.cells = {}
+    for i = 1, #COMPACT_BRACKET_ORDER do
+        r.cells[i] = SettingsText(r, 12)
+        r.cells[i]:SetJustifyH("CENTER")
+        r.cells[i]:SetPoint("CENTER", r, "RIGHT", ListColumnX(i), 0)
+    end
     r.switch = SettingsSwitch(r, function(on)
         if r.onToggle then r.onToggle(on) end
     end)
     r.switch:SetPoint("RIGHT", r, "RIGHT", -6, 0)
-    r.rating = SettingsText(r, 12)
-    r.rating:SetJustifyH("RIGHT")
-    r.rating:SetPoint("RIGHT", r, "RIGHT", -48, 0)
-    -- The bracket the rating is from, in a column of its own
-    r.bracketIcon = r:CreateTexture(nil, "ARTWORK")
-    r.bracketIcon:SetSize(16, 16)
-    r.bracketIcon:SetPoint("RIGHT", r, "RIGHT", -92, 0)
-    r.bracketIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    r.line = r:CreateTexture(nil, "BACKGROUND")
-    r.line:SetColorTexture(1, 1, 1, 0.06)
-    r.line:SetHeight(1)
-    r.line:SetPoint("BOTTOMLEFT")
-    r.line:SetPoint("BOTTOMRIGHT")
-    r:SetScript("OnClick", function(self)
-        if self.switch:IsShown() then self.switch:Click() end
-    end)
+    r:SetScript("OnClick", function(self) self.switch:Click() end)
     return r
 end
 
--- kind: "char" (a switch), "head" (a character with spec rows, no switch)
--- or "spec" (indented, with the spec's icon). Character names are in their
--- class color. bracketKey: the bracket the rating is from, for its icon.
-local function PaintCharacterRow(r, kind, color, name, sub, rating, bracketKey)
-    r.icon:SetShown(kind == "spec")
-    r.switch:SetShown(kind ~= "head")
-    r.hl:SetAlpha(kind == "head" and 0 or 1)
+-- row: { charKey, data, specID, name, realm, on, isSub, online }
+local function PaintCharacterRow(r, row, width)
+    local color = RAID_CLASS_COLORS[row.data.class or ""] or { r = 0.6, g = 0.6, b = 0.6 }
+    local strength = row.on and 0.38 or 0.2
+    r.tint:SetGradient("HORIZONTAL", CreateColor(color.r, color.g, color.b, strength),
+        CreateColor(color.r, color.g, color.b, 0))
+
+    local info = row.specID and GetCachedSpecInfo(row.specID)
+    local specName = info and info.name or "Spec"
+    r.icon:SetShown(info ~= nil)
+    r.icon:SetTexture(info and info.icon)
+    r.icon:SetSize(row.isSub and 18 or 24, row.isSub and 18 or 24)
+
+    local textW = width - 42 - LIST_SWITCH_W - #COMPACT_BRACKET_ORDER * LIST_COL_W - 4
     r.name:ClearAllPoints()
-    if kind == "spec" then
-        r.name:SetPoint("LEFT", r.icon, "RIGHT", 8, 0)
+    r.sub:ClearAllPoints()
+    r.name:SetWidth(textW)
+    r.sub:SetWidth(textW)
+    r.sub:SetShown(not row.isSub)
+    -- The logged-in character's green dot, as on the overlay; on a row under
+    -- the first only for the spec they are in
+    local dot = " |TInterface\\Common\\Indicator-Green:12|t"
+    if row.isSub then
+        r.name:SetPoint("LEFT", r, "LEFT", 42, 0)
         r.name:SetFont(SET_FONT, 12, "")
         r.name:SetTextColor(unpack(SET_TEXT))
+        r.name:SetText(specName .. (row.online and row.isCurrentSpec and dot or ""))
     else
-        r.name:SetPoint("LEFT", r, "LEFT", 6, 0)
+        r.name:SetPoint("BOTTOMLEFT", r, "LEFT", 42, 1)
+        r.sub:SetPoint("TOPLEFT", r, "LEFT", 42, -2)
+        -- White: the class color is behind it, and the same color on top of
+        -- it is hard to read
         r.name:SetFont(SET_FONT, 13, "")
-        r.name:SetTextColor(color and color.r or 0.9, color and color.g or 0.9, color and color.b or 0.9)
+        r.name:SetTextColor(1, 1, 1)
+        r.name:SetText(row.name .. (row.online and dot or ""))
+        r.sub:SetText(info and (specName .. "  -  " .. row.realm) or row.realm)
     end
-    r.name:SetText(name)
-    r.sub:SetText(sub or "")
-    r.rating:SetText(rating or "")
-    r.bracketIcon:Hide()
-    for _, tile in ipairs(BRACKET_TILES) do
-        if tile.key == bracketKey then
-            r.bracketIcon:SetTexture(tile.icon)
-            r.bracketIcon:Show()
+
+    for i, bracket in ipairs(COMPACT_BRACKET_ORDER) do
+        local rating = row.ratings[bracket.key]
+        local perSpec = bracket.key == "ratingShuffle" or bracket.key == "ratingBlitz"
+        if row.isSub and not perSpec and rating > 0 then
+            r.cells[i]:SetText("|cff666666^|r")
+        else
+            r.cells[i]:SetText(RatingText(rating))
         end
+    end
+    r.switch:SetChecked(row.on)
+end
+
+-- A row's current-season rating per bracket (Shuffle/Blitz: its spec's; 0
+-- without one)
+local function ListRatings(data, specID)
+    local current = not PVPHUB._IsSeasonDataCurrent or PVPHUB._IsSeasonDataCurrent(data)
+    local ratings = {}
+    for _, bracket in ipairs(COMPACT_BRACKET_ORDER) do
+        local value = data[bracket.key]
+        if type(value) == "table" then value = specID and value[specID] end
+        ratings[bracket.key] = current and type(value) == "number" and value or 0
+    end
+    return ratings
+end
+
+-- The rows of a character: one per spec rated in Shuffle or Blitz, or one
+-- for the character
+local function CharacterListRows(key, data)
+    local cm = PVPHUB_SETTINGS.compactMode
+    local rows = {}
+    local currentSpec = data.specID or data.lastActiveSpecID
+    local function Add(specID, on, toggle)
+        rows[#rows + 1] = {
+            charKey = key, data = data, specID = specID, on = on, toggle = toggle,
+            name = key:match("^(.-)%-") or key, realm = key:match("%-(.+)$") or "",
+            online = key == GetFullName(), isCurrentSpec = specID == currentSpec,
+            ratings = ListRatings(data, specID),
+        }
+    end
+
+    if GetDistinctRatedSpecCount(data) < 1 then
+        local selected = false
+        for _, k in ipairs(cm.selectedChars) do
+            if k == key then selected = true; break end
+        end
+        Add(currentSpec, selected, function(on) PVPHUB:ToggleCompactCharacter(key, on) end)
+        return rows
+    end
+
+    local pins, seen = cm.pinnedSpecs[key], {}
+    for _, bracketKey in ipairs({ "ratingShuffle", "ratingBlitz" }) do
+        local bracketData = data[bracketKey]
+        if type(bracketData) == "table" then
+            for specID, rating in pairs(bracketData) do
+                if rating and rating > 0 and not seen[specID] then
+                    seen[specID] = true
+                    Add(specID, pins and pins[specID] and true or false, function(on)
+                        cm.pinnedSpecs[key] = cm.pinnedSpecs[key] or {}
+                        cm.pinnedSpecs[key][specID] = on or nil
+                        if PVPHUB.compactWindow and PVPHUB.compactWindow:IsShown() then
+                            PVPHUB:UpdateCompactWindow()
+                        end
+                    end)
+                end
+            end
+        end
+    end
+    return rows
+end
+
+-- Puts rows in list order: characters by their best rating among these
+-- rows, and a character's specs by theirs
+local function SortListRows(rows)
+    local charBest = {}
+    for _, row in ipairs(rows) do
+        row.best = math.max(row.ratings.ratingShuffle, row.ratings.ratingBlitz)
+        for _, rating in pairs(row.ratings) do
+            charBest[row.charKey] = math.max(charBest[row.charKey] or 0, rating)
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.charKey ~= b.charKey then
+            local ba, bb = charBest[a.charKey], charBest[b.charKey]
+            if ba ~= bb then return ba > bb end
+            return a.charKey < b.charKey
+        end
+        if a.best ~= b.best then return a.best > b.best end
+        return (a.specID or 0) < (b.specID or 0)
+    end)
+    for i, row in ipairs(rows) do
+        row.isSub = i > 1 and rows[i - 1].charKey == row.charKey
     end
 end
 
@@ -2557,9 +2652,6 @@ local function BuildCharactersPage(f, page, width)
     search:SetAutoFocus(false)
     search:SetMaxLetters(40)
     if search.Instructions then search.Instructions:SetText("Search characters") end
-    local count = SettingsText(page, 12, SET_MUTED)
-    count:SetPoint("RIGHT", page, "TOPRIGHT", 0, -13)
-    count:SetJustifyH("RIGHT")
 
     local hideRow = OptionRow(page, width, "Hide characters without a rating", nil, function(on)
         cm.hideNoRating = on
@@ -2574,11 +2666,25 @@ local function BuildCharactersPage(f, page, width)
         page.Refresh()
         if PVPHUB.compactWindow and PVPHUB.compactWindow:IsShown() then PVPHUB:UpdateCompactWindow() end
     end)
-    hideRow:SetPoint("TOPLEFT", page, "TOPLEFT", 0, -34)
+    hideRow:SetPoint("TOPLEFT", page, "TOPLEFT", 0, -30)
     f.hideNoRatingCheckbox = hideRow.switch
 
+    -- The columns' names, above the scrolling list
+    local header = CreateFrame("Frame", nil, page)
+    header:SetPoint("TOPLEFT", hideRow, "BOTTOMLEFT", 0, -4)
+    header:SetSize(listW, 18)
+    local headName = SettingsText(header, 11, SET_MUTED)
+    headName:SetPoint("LEFT", header, "LEFT", 10, 0)
+    headName:SetText("Character")
+    for i, bracket in ipairs(COMPACT_BRACKET_ORDER) do
+        local fs = SettingsText(header, 11, SET_MUTED)
+        fs:SetJustifyH("CENTER")
+        fs:SetPoint("CENTER", header, "RIGHT", ListColumnX(i), 0)
+        fs:SetText(bracket.name)
+    end
+
     local scroll = CreateFrame("ScrollFrame", nil, page, "ScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", hideRow, "BOTTOMLEFT", 0, -6)
+    scroll:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
     scroll:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -14, 0)
     ApplyModernScrollbarStyling(scroll, UI_CONSTANTS.COLORS)
     PVPHUB.EnableSmoothScroll(scroll, 40)
@@ -2587,8 +2693,18 @@ local function BuildCharactersPage(f, page, width)
     scroll:SetScrollChild(list)
     f.charScrollFrame = scroll
 
+    local function Section(title)
+        local s = CreateFrame("Frame", nil, list)
+        s:SetSize(listW, LIST_SECTION_H)
+        s.title = SettingsText(s, 13)
+        s.title:SetPoint("BOTTOMLEFT", s, "BOTTOMLEFT", 10, 7)
+        s.title:SetText(title)
+        s.count = SettingsText(s, 11, SET_MUTED)
+        s.count:SetPoint("LEFT", s.title, "RIGHT", 7, 0)
+        return s
+    end
+    local shownSection, otherSection = Section("Show"), Section("Not shown")
     local empty = SettingsText(list, 12, SET_MUTED)
-    empty:SetPoint("TOPLEFT", list, "TOPLEFT", 4, -12)
 
     local rows = {}
 
@@ -2599,131 +2715,80 @@ local function BuildCharactersPage(f, page, width)
         if current and current ~= "" then
             PVPHUB_DB[current] = PVPHUB_DB[current] or {}
             local own = PVPHUB_DB[current]
-            if not own.class then
-                own.class = select(2, UnitClass("player"))
-                own.race = select(2, UnitRace("player"))
-                own.gender = UnitSex("player")
-            end
+            own.class = select(2, UnitClass("player"))
+            own.race = own.race or select(2, UnitRace("player"))
+            own.gender = own.gender or UnitSex("player")
         end
 
         local query = (search:GetText() or ""):lower()
-        local total, onOverlay, keys = 0, 0, {}
+        local shown, others = {}, {}
         for key, data in pairs(PVPHUB_DB) do
             if type(data) == "table" and key:find("-", 1, true) and not IsCharacterHidden(key)
                and (not cm.hideNoRating or compactHasAnyRating(data)) then
                 -- Settings can open before the overlay ever updated, so
                 -- characters graduate to spec rows here too
                 PromoteToMultiSpecIfNeeded(key, data)
-                total = total + 1
-                if IsOnOverlay(key) then onOverlay = onOverlay + 1 end
                 if query == "" or key:lower():find(query, 1, true) then
-                    keys[#keys + 1] = key
+                    for _, row in ipairs(CharacterListRows(key, data)) do
+                        table.insert(row.on and shown or others, row)
+                    end
                 end
             end
         end
-        table.sort(keys)
-        count:SetText(string.format("%d of %d on the overlay", onOverlay, total))
 
         local n, y = 0, 0
-        local function NextRow(kind)
-            n = n + 1
-            local r = rows[n] or CharacterRow(list)
-            rows[n] = r
-            r:ClearAllPoints()
-            r:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -y)
-            r:SetSize(listW, kind == "spec" and SPEC_ROW_H or CHAR_ROW_H)
-            y = y + r:GetHeight()
-            r:Show()
-            return r
-        end
-
-        for _, key in ipairs(keys) do
-            local data = PVPHUB_DB[key]
-            if key == current then data.class = select(2, UnitClass("player")) end
-            local color = RAID_CLASS_COLORS[data.class or ""]
-            local name = key:match("^(.-)%-") or key
-            local realm = key:match("%-(.+)$") or ""
-            -- The logged-in character's green dot, as on the overlay
-            if key == current then name = name .. " |TInterface\\Common\\Indicator-Green:12|t" end
-
-            if GetDistinctRatedSpecCount(data) < 1 then
-                -- No rated spec yet: one switch, the row follows the
-                -- current spec
-                local r = NextRow("char")
-                local best, bestKey = BestRating(data)
-                PaintCharacterRow(r, "char", color, name, realm, RatingText(best), bestKey)
-                local selected = false
-                for _, k in ipairs(cm.selectedChars) do
-                    if k == key then selected = true; break end
-                end
-                r.switch:SetChecked(selected)
-                r.line:Show()
+        local function PlaceSection(section, sectionRows)
+            section:ClearAllPoints()
+            section:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -y)
+            section.count:SetText(#sectionRows)
+            y = y + LIST_SECTION_H
+            SortListRows(sectionRows)
+            for i, row in ipairs(sectionRows) do
+                n = n + 1
+                local r = rows[n] or CharacterRow(list)
+                rows[n] = r
+                -- A gap between characters, none between one's specs
+                if i > 1 and not row.isSub then y = y + 2 end
+                local height = row.isSub and LIST_SUB_H or LIST_ROW_H
+                r:ClearAllPoints()
+                r:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -y)
+                r:SetSize(listW, height)
+                y = y + height
+                PaintCharacterRow(r, row, listW)
                 r.onToggle = function(on)
-                    PVPHUB:ToggleCompactCharacter(key, on)
+                    row.toggle(on)
                     page.Refresh()
                 end
-            else
-                local head = NextRow("head")
-                PaintCharacterRow(head, "head", color, name, realm, nil)
-                head.line:Hide()
-                head.onToggle = nil
-
-                -- Every spec that has earned a rating in Shuffle or Blitz,
-                -- best first
-                local specs, bySpec = {}, {}
-                for _, bracketKey in ipairs({ "ratingShuffle", "ratingBlitz" }) do
-                    local bracketData = data[bracketKey]
-                    if type(bracketData) == "table" then
-                        for specID, rating in pairs(bracketData) do
-                            if rating and rating > 0 then
-                                if not bySpec[specID] then
-                                    bySpec[specID] = { specID = specID, best = rating, bracketKey = bracketKey }
-                                    specs[#specs + 1] = bySpec[specID]
-                                elseif rating > bySpec[specID].best then
-                                    bySpec[specID].best, bySpec[specID].bracketKey = rating, bracketKey
-                                end
-                            end
-                        end
-                    end
-                end
-                table.sort(specs, function(a, b) return a.best > b.best end)
-                head.rating:SetText(string.format("|cff9a97a6%d %s|r", #specs, #specs == 1 and "spec" or "specs"))
-
-                local currentSpec = data.specID or data.lastActiveSpecID
-                local pins = cm.pinnedSpecs[key]
-                for i, spec in ipairs(specs) do
-                    local r = NextRow("spec")
-                    local info = GetCachedSpecInfo(spec.specID)
-                    r.icon:SetTexture(info and info.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-                    local specName = info and info.name or "Spec"
-                    -- Only the logged-in character's spec: the others' last
-                    -- spec isn't "online"
-                    if key == current and spec.specID == currentSpec then
-                        specName = specName .. " |TInterface\\Common\\Indicator-Green:10|t"
-                    end
-                    PaintCharacterRow(r, "spec", color, specName, nil, RatingText(spec.best), spec.bracketKey)
-                    r.switch:SetChecked(pins and pins[spec.specID] and true or false)
-                    r.line:SetShown(i == #specs)
-                    r.onToggle = function(on)
-                        cm.pinnedSpecs[key] = cm.pinnedSpecs[key] or {}
-                        cm.pinnedSpecs[key][spec.specID] = on or nil
-                        if PVPHUB.compactWindow and PVPHUB.compactWindow:IsShown() then
-                            PVPHUB:UpdateCompactWindow()
-                        end
-                        page.Refresh()
-                    end
-                end
+                r:Show()
             end
+        end
+        local any = #shown + #others > 0
+        shownSection:SetShown(any)
+        otherSection:SetShown(#others > 0)
+        empty:ClearAllPoints()
+        empty:SetShown(#shown == 0)
+        if any then
+            PlaceSection(shownSection, shown)
+            if #shown == 0 then
+                empty:SetPoint("TOPLEFT", list, "TOPLEFT", 10, -y)
+                empty:SetText(query ~= "" and "No matches here"
+                    or "Nothing on the overlay yet. Switch on a character below.")
+                y = y + 22
+            end
+            if #others > 0 then
+                y = y + 6
+                PlaceSection(otherSection, others)
+            end
+        else
+            empty:SetPoint("TOPLEFT", list, "TOPLEFT", 10, -12)
+            empty:SetText(query ~= "" and "No characters match"
+                or "No characters found. Log in with each character and open PVPHUB.")
         end
         for i = n + 1, #rows do
             rows[i]:Hide()
             rows[i].onToggle = nil
         end
         list:SetHeight(math.max(y, 1))
-
-        empty:SetShown(#keys == 0)
-        empty:SetText(query ~= "" and "No characters match"
-            or "No characters found. Log in with each character and open PVPHUB.")
         hideRow.switch:SetChecked(cm.hideNoRating or false)
     end
 
