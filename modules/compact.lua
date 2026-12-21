@@ -381,6 +381,7 @@ local function CreateSpecPill(parent)
     p.text = p:CreateFontString(nil, "OVERLAY")
     p.text:SetFont(FALLBACK_FONT, 14, "")
     p.text:SetPoint("LEFT", p.icon, "RIGHT", 8, 0)
+    p:Hide()   -- LayoutSpecPills fades it in
     return p
 end
 
@@ -400,25 +401,118 @@ local function PaintSpecPill(p, item)
     return p.text:GetStringWidth()
 end
 
--- Stacks a pill per item down from parent's top left, all as wide as the
--- widest; returns the stack's width and height
-local function LayoutSpecPills(parent, pool, items)
-    local textW = 0
+-- Hides the pills at once and stops their animation (another skin, or
+-- nothing to show)
+local function HideSpecPills(pool)
+    if pool.driver then pool.driver:Hide() end
+    for _, p in ipairs(pool) do p:Hide() end
+end
+
+-- Puts the pills where they are at k (0 to 1) of the animation
+local function PlaceSpecPills(parent, pool, k, onSize)
+    local function Mix(from, to) return from + (to - from) * k end
+    for _, p in ipairs(pool) do
+        if p:IsShown() then
+            p.y, p.w = Mix(p.fromY, p.toY), Mix(p.fromW, p.toW)
+            p:ClearAllPoints()
+            p:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -p.y)
+            p:SetWidth(p.w)
+            p:SetAlpha(Mix(p.fromAlpha, p.toAlpha))
+            p.text:SetAlpha(Mix(p.fromText, 1))
+            if k >= 1 and p.toAlpha == 0 then p:Hide() end
+        end
+    end
+    pool.w, pool.h = Mix(pool.fromW, pool.toW), Mix(pool.fromH, pool.toH)
+    onSize(pool.w, pool.h)
+end
+
+-- Stacks a pill per item (at least one) down from parent's top left, all as
+-- wide as the widest. A change is animated: a spec keeps its pill, which
+-- glides to its new place, its text fading over when it changed; new pills
+-- fade in and dropped ones out. onSize gets the stack's width and height,
+-- every frame while they change.
+local function LayoutSpecPills(parent, pool, items, onSize)
+    local wasShown = false
+    local byKey, rest = {}, {}
+    for _, p in ipairs(pool) do
+        if p:IsShown() then wasShown = true end
+        if p:IsShown() and not byKey[p.itemKey] then
+            byKey[p.itemKey] = p
+        else
+            rest[#rest + 1] = p
+        end
+    end
+
+    -- Each item's pill: the one its spec has, otherwise a spare one
+    local textW, changed = 0, false
+    local list, keys, seen = {}, {}, {}
     for i, item in ipairs(items) do
-        pool[i] = pool[i] or CreateSpecPill(parent)
-        textW = math.max(textW, PaintSpecPill(pool[i], item))
+        local key = item.charKey .. ":" .. tostring(item.specID)
+        seen[key] = (seen[key] or 0) + 1
+        if seen[key] > 1 then key = key .. ":" .. seen[key] end   -- listed twice
+        keys[i] = key
+        list[i] = byKey[key] or false
+        byKey[key] = nil
+    end
+    for i, item in ipairs(items) do
+        local p = list[i] or table.remove(rest) or CreateSpecPill(parent)
+        list[i] = p
+        local oldText = p.text:GetText()
+        textW = math.max(textW, PaintSpecPill(p, item))
+        p.itemKey = keys[i]
+        p.nextY = (i - 1) * (SPEC_PILL_H + SPEC_PILL_GAP)
+        p.newText = p.text:GetText() ~= oldText
+        p.isNew = not p:IsShown()
     end
     -- GetStringWidth comes out a little short on scaled frames: some slack
     local width = 6 + SPEC_PILL_ICON + 8 + math.ceil(textW * 1.1) + 14
-    for i, p in ipairs(pool) do
-        p:SetShown(items[i] ~= nil)
-        if items[i] then
-            p:ClearAllPoints()
-            p:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -(i - 1) * (SPEC_PILL_H + SPEC_PILL_GAP))
-            p:SetWidth(width)
+    local height = #items * (SPEC_PILL_H + SPEC_PILL_GAP) - SPEC_PILL_GAP
+
+    for _, p in ipairs(list) do
+        if p.isNew then
+            p.y, p.w = p.nextY, width
+            p:SetAlpha(0)
+            p.text:SetAlpha(1)
+            p:Show()
+        elseif p.newText then
+            p.text:SetAlpha(0)
         end
+        if p.isNew or p.newText or p.toY ~= p.nextY or p.toW ~= width or p.toAlpha ~= 1 then changed = true end
+        p.toY, p.toW, p.toAlpha = p.nextY, width, 1
     end
-    return width, math.max(0, #items * (SPEC_PILL_H + SPEC_PILL_GAP) - SPEC_PILL_GAP)
+    for _, p in pairs(byKey) do   -- shown, but its spec is gone
+        if p.toAlpha ~= 0 then changed = true end
+        p.toW, p.toAlpha = width, 0
+        list[#list + 1] = p
+    end
+    for _, p in ipairs(rest) do
+        p:Hide()
+        list[#list + 1] = p
+    end
+    for i, p in ipairs(list) do pool[i] = p end
+
+    pool.toW, pool.toH = width, height
+    if not wasShown then pool.w, pool.h = width, height end
+    pool.driver = pool.driver or CreateFrame("Frame", nil, parent)
+    pool.driver:Show()
+    if changed then
+        for _, p in ipairs(pool) do
+            if p:IsShown() then
+                p.fromY, p.fromW, p.fromAlpha, p.fromText = p.y, p.w, p:GetAlpha(), p.text:GetAlpha()
+            end
+        end
+        pool.fromW, pool.fromH = pool.w, pool.h
+        pool.start, pool.goal = pool.now or 0, (pool.goal or 0) + 1
+        -- UI.Slide doesn't call back before the next frame: hold still until then
+        if wasShown then PlaceSpecPills(parent, pool, 0, onSize) end
+    end
+    -- Counts up to the next whole number for each change; UI.Slide jumps
+    -- there at once while the pills can't be seen
+    PVPHUB.UI.Slide(pool.driver, pool.goal, function(x)
+        pool.now = x
+        local span = pool.goal - pool.start
+        PlaceSpecPills(parent, pool, span > 0 and (x - pool.start) / span or 1, onSize)
+    end, not wasShown)
 end
 
 -- Keeps the floating toolbar on screen: under the overlay's left edge, or
@@ -473,8 +567,9 @@ local function HookOverlayPill(p)
 end
 
 -- A choice in the settings: its options ({ key, label, tip }) side by side,
--- the chosen one on a pill in the theme's color. get/set read and save the
--- chosen key; picker.onChange runs after a change.
+-- the chosen one on a pill in the theme's color, which slides to a new
+-- choice. get/set read and save the chosen key; picker.onChange runs after
+-- a change.
 local SKIN_BUTTON_W = 82   -- room for "Solo Ranks"
 local SOLO_BUTTON_W = 62
 local PICKER_BUTTON_H = 24
@@ -487,25 +582,40 @@ local function CreateOptionPicker(parent, options, buttonW, get, set)
     picker.track:SetVertexColor(1, 1, 1, 0.06)
     picker.buttons = {}
 
-    function picker.Paint()
-        local chosen = get()
+    local thumb = CreateFrame("Frame", nil, picker)
+    thumb:SetSize(buttonW, PICKER_BUTTON_H)
+    thumb.fill = UI.CreatePill(thumb, "ARTWORK")
+
+    -- The highlight at x; the labels take its text color as it passes them
+    local function Place(x)
+        thumb:ClearAllPoints()
+        thumb:SetPoint("LEFT", picker, "LEFT", x, 0)
         local t = UI.ThemeColor()
+        thumb.fill:SetVertexColor(t[1], t[2], t[3], 0.9)
         -- Dark text on a light theme color (the grey of the Dark theme)
         local onText = (t[1] * 0.3 + t[2] * 0.59 + t[3] * 0.11) > 0.6 and 0.08 or 1
         for _, b in ipairs(picker.buttons) do
-            local on = b.key == chosen
-            b.fill:SetVertexColor(t[1], t[2], t[3], on and 0.9 or 0)
-            local c = on and onText or (b:IsMouseOver() and 1 or 0.7)
+            local on = math.max(0, 1 - math.abs(x - b.x) / buttonW)
+            local off = b:IsMouseOver() and 1 or 0.7
+            local c = off + (onText - off) * on
             b.label:SetTextColor(c, c, c)
+        end
+    end
+
+    function picker.Paint()
+        local chosen = get()
+        for _, b in ipairs(picker.buttons) do
+            if b.key == chosen then UI.Slide(thumb, b.x, Place) end
         end
     end
 
     for i, s in ipairs(options) do
         local b = CreateFrame("Button", nil, picker)
         b:SetSize(buttonW, PICKER_BUTTON_H)
-        b:SetPoint("LEFT", picker, "LEFT", 2 + (i - 1) * buttonW, 0)
+        b.x = 2 + (i - 1) * buttonW
+        b:SetPoint("LEFT", picker, "LEFT", b.x, 0)
+        b:SetFrameLevel(thumb:GetFrameLevel() + 1)   -- its label over the highlight
         b.key = s.key
-        b.fill = UI.CreatePill(b, "ARTWORK")
         -- The settings window's font, a size up and without an outline: the
         -- small game font got its outline from font addons, which smeared
         -- dark text on the light selected pill
@@ -1742,8 +1852,15 @@ local function UpdateCompactWindowImpl()
     if minimal then
         for _, row in ipairs(cw.rowPool or {}) do row:Hide() end
         local items = SpecPillItems(selected)
-        local width, height = LayoutSpecPills(cw.content, cw.pillPool, items)
-        for _, p in ipairs(cw.pillPool) do HookOverlayPill(p) end
+        if #items > 0 then
+            LayoutSpecPills(cw.content, cw.pillPool, items, function(width, height)
+                cw:SetSize(width + 16, height + 10)
+                PlaceToolbar()
+            end)
+            for _, p in ipairs(cw.pillPool) do HookOverlayPill(p) end
+        else
+            HideSpecPills(cw.pillPool)
+        end
         if not cw.pillEmpty then
             cw.pillEmpty = cw.content:CreateFontString(nil, "OVERLAY")
             cw.pillEmpty:SetFont(FALLBACK_FONT, 11, "")
@@ -1754,13 +1871,12 @@ local function UpdateCompactWindowImpl()
             StyleCompactText(cw.pillEmpty, 11)
             cw.pillEmpty:SetText(NoSpecPillsText())
             cw.pillEmpty:SetTextColor(unpack(HEADER_TEXT))
-            width, height = cw.pillEmpty:GetStringWidth() + 8, 20
+            cw:SetSize(cw.pillEmpty:GetStringWidth() + 24, 30)
+            PlaceToolbar()
         end
-        cw:SetSize(width + 16, height + 10)
-        PlaceToolbar()
         return
     end
-    for _, p in ipairs(cw.pillPool) do p:Hide() end
+    HideSpecPills(cw.pillPool)
     if cw.pillEmpty then cw.pillEmpty:Hide() end
 
     local visibleCharCount = 0
@@ -2106,14 +2222,18 @@ local function PaintPillPreview(p)
     local items = SpecPillItems(OverlayEntries())
     local total = #items
     while #items > PREVIEW_MAX_PILLS do table.remove(items) end
-    local width, height = LayoutSpecPills(p, p.pills, items)
-    p:SetScale(math.min(1, (PREVIEW_STAGE_H - 12) / math.max(height, 1)))
+    local function Fit(width, height)
+        p:SetScale(math.min(1, (PREVIEW_STAGE_H - 12) / math.max(height, 1)))
+        p:SetSize(width, height)
+    end
+    if #items > 0 then LayoutSpecPills(p, p.pills, items, Fit) end
     if p.caption then
         p.caption:SetText(total > #items
             and string.format("Live preview (+%d more on the overlay)", total - #items)
             or "Live preview")
     end
     if #items == 0 then
+        HideSpecPills(p.pills)
         StyleCompactText(p.headName, 11)
         p.headName:ClearAllPoints()
         p.headName:SetPoint("CENTER")
@@ -2121,9 +2241,8 @@ local function PaintPillPreview(p)
         p.headName:SetText(NoSpecPillsText())
         p.headName:SetTextColor(unpack(HEADER_TEXT))
         p.headName:Show()
-        width, height = 200, 20
+        Fit(200, 20)
     end
-    p:SetSize(width, height)
 end
 
 local function PaintPreview(p)
@@ -2132,7 +2251,7 @@ local function PaintPreview(p)
         PaintPillPreview(p)
         return
     end
-    for _, pill in ipairs(p.pills) do pill:Hide() end
+    HideSpecPills(p.pills)
     p:SetScale(1)
     if p.caption then p.caption:SetText("Live preview") end
 
@@ -2246,8 +2365,23 @@ local function BuildAppearancePage(f, page, width)
     local soloPicker = CreateOptionPicker(page, SOLO_BRACKETS, SOLO_BUTTON_W, SoloRanksBracket, SetSoloRanksBracket)
     soloPicker:SetPoint("TOPLEFT", soloLabel, "BOTTOMLEFT", -2, -6)
 
+    -- On a (nearly) black color the picker's wheel does nothing visible: its
+    -- brightness is at the bottom, so every hue stays black. For those it
+    -- opens at medium brightness; the saved color stays until another one is
+    -- picked, and comes back on Cancel.
+    local PICKER_DARK, PICKER_START = 0.25, 0.5
+
     local function OpenColorPicker()
         local c = cm.backgroundColor
+        local alpha = c[4] or 0.8
+        local start, picked = { c[1], c[2], c[3] }, true
+        local value = math.max(c[1], c[2], c[3])
+        if value < PICKER_DARK then
+            picked = false
+            for i = 1, 3 do
+                start[i] = value > 0 and c[i] / value * PICKER_START or PICKER_START
+            end
+        end
         local function Apply(r, g, b, a)
             cm.backgroundColor = { r, g, b, a }
             PaintCompactShell()
@@ -2260,16 +2394,18 @@ local function BuildAppearancePage(f, page, width)
         end
         local function FromPicker()
             local r, g, b = ColorPickerFrame:GetColorRGB()
+            if math.max(math.abs(r - start[1]), math.abs(g - start[2]), math.abs(b - start[3])) > 0.01 then
+                picked = true
+            end
+            if not picked then r, g, b = c[1], c[2], c[3] end
             Apply(r, g, b, ColorPickerFrame:GetColorAlpha())
         end
         ColorPickerFrame:SetupColorPickerAndShow({
             swatchFunc = FromPicker,
             opacityFunc = FromPicker,
-            cancelFunc = function(prev)
-                if prev then Apply(prev.r, prev.g, prev.b, prev.a) end
-            end,
-            hasOpacity = true, opacity = c[4],
-            r = c[1], g = c[2], b = c[3],
+            cancelFunc = function() Apply(c[1], c[2], c[3], alpha) end,
+            hasOpacity = true, opacity = alpha,
+            r = start[1], g = start[2], b = start[3],
         })
     end
     swatch:SetScript("OnClick", OpenColorPicker)
