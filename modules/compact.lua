@@ -311,10 +311,21 @@ local function SpecPillItems(entries)
             if rating > best then best, bestKey = rating, key end
         end
         if best > 0 then
-            items[#items + 1] = { charKey = entry.char, data = data, specID = specID, rating = best, bracketKey = bestKey }
+            local rank = PVPHUB.GetLadderRank and PVPHUB.GetLadderRank(entry.char, bestKey, specID)
+            items[#items + 1] = { charKey = entry.char, data = data, specID = specID, rating = best, bracketKey = bestKey, rank = rank }
         end
     end
-    table.sort(items, function(a, b) return a.rating > b.rating end)
+    -- "Rank" in the sort list: best ladder rank first, the specs without
+    -- one after them by rating. Every other choice keeps rating order.
+    local byRank = PVPHUB_SETTINGS.compactSortKey == "ladderRank"
+    table.sort(items, function(a, b)
+        if byRank then
+            local ra, rb = a.rank or math.huge, b.rank or math.huge
+            if ra ~= rb then return ra < rb end
+        end
+        if a.rating ~= b.rating then return a.rating > b.rating end
+        return a.charKey:lower() < b.charKey:lower()
+    end)
     return items
 end
 
@@ -529,9 +540,10 @@ function PVPHUB:CreateCompactWindow()
         
         -- Calculate initial width (will be updated dynamically)
         -- Add sorting dropdown to compact window
-        local sortKeys = {"highestRating", "rating2v2", "rating3v3", "ratingShuffle", "ratingBlitz", "ratingRBG"}
+        local sortKeys = {"highestRating", "ladderRank", "rating2v2", "rating3v3", "ratingShuffle", "ratingBlitz", "ratingRBG"}
         local sortDisplayNames = {
             highestRating = "Highest",
+            ladderRank = "Rank",
             rating2v2 = "2v2",
             rating3v3 = "3v3",
             ratingShuffle = "Shuffle",
@@ -557,6 +569,7 @@ function PVPHUB:CreateCompactWindow()
         -- Opens upward so the popup doesn't overlap the content window.
         local sortIconMap = {
             highestRating = "|TInterface\\Icons\\achievement_pvp_a_01:12|t",
+            ladderRank    = "|TInterface\\Icons\\achievement_featsofstrength_gladiator_01:12|t",
             rating2v2     = "|TInterface\\Icons\\achievement_arena_2v2_1:12|t",
             rating3v3     = "|TInterface\\Icons\\achievement_arena_3v3_1:12|t",
             ratingShuffle = "|TInterface\\Icons\\ability_dualwield:12|t",
@@ -1582,12 +1595,48 @@ local function UpdateCompactWindowImpl()
         return entry.data[sortKey] or 0
     end
 
+    -- "Rank": an entry's best ladder rank in the brackets shown as columns
+    -- (all of them when none is), for its spec in Shuffle/Blitz. The game
+    -- only reports a rank while on the ladder, so most rows have none.
+    local rankBrackets = {}
+    for _, header in ipairs(COMPACT_BRACKET_ORDER) do
+        if PVPHUB_SETTINGS.compactMode.showRatings[header.key] then
+            rankBrackets[#rankBrackets + 1] = header.key
+        end
+    end
+    if #rankBrackets == 0 then
+        for _, header in ipairs(COMPACT_BRACKET_ORDER) do
+            rankBrackets[#rankBrackets + 1] = header.key
+        end
+    end
+    local function getBestRank(entry)
+        if not PVPHUB.GetLadderRank then return nil end
+        local specID = entry.pinnedSpecID or entry.data.specID or entry.data.lastActiveSpecID
+        local best
+        for _, key in ipairs(rankBrackets) do
+            local perSpec = key == "ratingShuffle" or key == "ratingBlitz"
+            local rank = PVPHUB.GetLadderRank(entry.char, key, perSpec and specID or nil)
+            if rank and (not best or rank < best) then best = rank end
+        end
+        return best
+    end
+    local function getGroupBestRank(group)
+        local best = math.huge
+        if group.mainEntry then best = getBestRank(group.mainEntry) or best end
+        for _, entry in ipairs(group.pinnedEntries) do
+            local r = getBestRank(entry)
+            if r and r < best then best = r end
+        end
+        return best
+    end
+    local byRank = sortKey == "ladderRank"
+
     -- A group's sort value is the best of its main row and all its pinned rows,
     -- so a character with a strong pinned-spec rating still sorts near the top
     -- even if its main (current-spec) row is weaker.
     local function getGroupSortValue(group)
         local best = 0
-        local valueOf = (sortKey == "highestRating") and getHighestRating or getSortValue
+        local valueOf = (sortKey == "highestRating" or sortKey == "ladderRank") and getHighestRating or getSortValue
         if group.mainEntry then
             best = valueOf(group.mainEntry)
         end
@@ -1599,6 +1648,10 @@ local function UpdateCompactWindowImpl()
     end
 
     table.sort(groups, function(a, b)
+        if byRank then
+            local aRank, bRank = getGroupBestRank(a), getGroupBestRank(b)
+            if aRank ~= bRank then return aRank < bRank end
+        end
         local aVal, bVal = getGroupSortValue(a), getGroupSortValue(b)
         if aVal ~= bVal then
             return aVal > bVal
@@ -1623,6 +1676,10 @@ local function UpdateCompactWindowImpl()
     local selected = {}
     for _, group in ipairs(groups) do
         table.sort(group.pinnedEntries, function(a, b)
+            if byRank then
+                local ra, rb = getBestRank(a) or math.huge, getBestRank(b) or math.huge
+                if ra ~= rb then return ra < rb end
+            end
             return getHighestRating(a) > getHighestRating(b)
         end)
         local isFirstInGroup = true
