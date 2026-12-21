@@ -276,10 +276,10 @@ end
 -- Solo Ranks skin (key "minimal")
 -- --------------------------------------------------------------------------
 -- One pill per spec on the overlay, stacked: the spec's icon and its
--- highest rating in Solo Shuffle or Blitz (the brackets rated per spec),
--- with its ladder rank when the game reported one ("#207 - 2536"), the
--- border in the rating's color. No names. Uses the Shuffle/Blitz columns
--- that are switched on, both when neither is.
+-- rating in Solo Shuffle or Blitz (the brackets rated per spec), with its
+-- ladder rank when the game reported one ("#207 - 2536"), the border in the
+-- rating's color. No names. Which of the two brackets it shows is chosen
+-- under Skin (SOLO_BRACKETS).
 local SPEC_PILL_H, SPEC_PILL_GAP, SPEC_PILL_ICON = 34, 6, 24
 local PORTRAIT_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 
@@ -289,31 +289,59 @@ local function RatingRGB(rating)
     return tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255
 end
 
+-- The bracket a pill shows (compactMode.soloRanksBracket)
+local SOLO_BRACKETS = {
+    { key = "best", label = "Best", brackets = { "ratingShuffle", "ratingBlitz" },
+      tip = "Each spec's better ladder rank of Solo Shuffle and Blitz, or its higher rating when it has no rank in either." },
+    { key = "shuffle", label = "Shuffle", brackets = { "ratingShuffle" },
+      tip = "Only Solo Shuffle. Specs without a Solo Shuffle rating are left out." },
+    { key = "blitz", label = "Blitz", brackets = { "ratingBlitz" },
+      tip = "Only Blitz. Specs without a Blitz rating are left out." },
+}
+
+-- Until one is chosen it follows the Shuffle/Blitz columns, which decided
+-- it before there was a choice: the only one switched on, otherwise Best
+local function SoloRanksBracket()
+    local cm = PVPHUB_SETTINGS.compactMode
+    if cm.soloRanksBracket then return cm.soloRanksBracket end
+    local shuffle, blitz = cm.showRatings.ratingShuffle, cm.showRatings.ratingBlitz
+    if shuffle and not blitz then return "shuffle" end
+    if blitz and not shuffle then return "blitz" end
+    return "best"
+end
+
+local function SetSoloRanksBracket(key)
+    PVPHUB_SETTINGS.compactMode.soloRanksBracket = key
+end
+
 -- One item per spec row of the overlay (entries: { char, data,
--- pinnedSpecID }) that has a rating, best first
+-- pinnedSpecID }) that has a rating in the chosen bracket, best first
 local function SpecPillItems(entries)
-    local showRatings = PVPHUB_SETTINGS.compactMode.showRatings
-    local brackets = {}
-    for _, key in ipairs({ "ratingShuffle", "ratingBlitz" }) do
-        if showRatings[key] then brackets[#brackets + 1] = key end
+    local chosen = SoloRanksBracket()
+    local brackets = SOLO_BRACKETS[1].brackets
+    for _, option in ipairs(SOLO_BRACKETS) do
+        if option.key == chosen then brackets = option.brackets end
     end
-    if #brackets == 0 then brackets = { "ratingShuffle", "ratingBlitz" } end
 
     local items = {}
     for _, entry in ipairs(entries) do
         local data = entry.data
         local specID = entry.pinnedSpecID or data.specID or data.lastActiveSpecID
         local current = not PVPHUB._IsSeasonDataCurrent or PVPHUB._IsSeasonDataCurrent(data)
-        local best, bestKey = 0, nil
+        -- The better ladder rank wins, then the higher rating
+        local best
         for _, key in ipairs(brackets) do
             local ratings = data[key]
             local rating = current and specID and type(ratings) == "table" and ratings[specID] or 0
-            if rating > best then best, bestKey = rating, key end
+            if rating > 0 then
+                local rank = PVPHUB.GetLadderRank and PVPHUB.GetLadderRank(entry.char, key, specID)
+                local r, bestRank = rank or math.huge, best and best.rank or math.huge
+                if not best or r < bestRank or (r == bestRank and rating > best.rating) then
+                    best = { charKey = entry.char, data = data, specID = specID, rating = rating, bracketKey = key, rank = rank }
+                end
+            end
         end
-        if best > 0 then
-            local rank = PVPHUB.GetLadderRank and PVPHUB.GetLadderRank(entry.char, bestKey, specID)
-            items[#items + 1] = { charKey = entry.char, data = data, specID = specID, rating = best, bracketKey = bestKey, rank = rank }
-        end
+        if best then items[#items + 1] = best end
     end
     -- "Rank" in the sort list: best ladder rank first, the specs without
     -- one after them by rating. Every other choice keeps rating order.
@@ -327,6 +355,14 @@ local function SpecPillItems(entries)
         return a.charKey:lower() < b.charKey:lower()
     end)
     return items
+end
+
+-- Shown in place of the pills when there are none
+local function NoSpecPillsText()
+    local chosen = SoloRanksBracket()
+    if chosen == "shuffle" then return "No specs with a Solo Shuffle rating on the overlay yet" end
+    if chosen == "blitz" then return "No specs with a Blitz rating on the overlay yet" end
+    return "No rated specs on the overlay yet"
 end
 
 local function CreateSpecPill(parent)
@@ -436,35 +472,38 @@ local function HookOverlayPill(p)
     end)
 end
 
--- The Skin choice in the settings: the skins side by side, the chosen one
--- on a pill in the theme's color. picker.onChange runs after a change.
-local SKIN_BUTTON_W, SKIN_BUTTON_H = 82, 24   -- room for "Solo Ranks"
+-- A choice in the settings: its options ({ key, label, tip }) side by side,
+-- the chosen one on a pill in the theme's color. get/set read and save the
+-- chosen key; picker.onChange runs after a change.
+local SKIN_BUTTON_W = 82   -- room for "Solo Ranks"
+local SOLO_BUTTON_W = 62
+local PICKER_BUTTON_H = 24
 
-local function CreateSkinPicker(parent)
+local function CreateOptionPicker(parent, options, buttonW, get, set)
     local UI = PVPHUB.UI
     local picker = CreateFrame("Frame", nil, parent)
-    picker:SetSize(SKIN_BUTTON_W * #SKINS + 4, SKIN_BUTTON_H + 4)
+    picker:SetSize(buttonW * #options + 4, PICKER_BUTTON_H + 4)
     picker.track = UI.CreatePill(picker, "BACKGROUND")
     picker.track:SetVertexColor(1, 1, 1, 0.06)
     picker.buttons = {}
 
     function picker.Paint()
-        local skin = CompactSkin()
+        local chosen = get()
         local t = UI.ThemeColor()
         -- Dark text on a light theme color (the grey of the Dark theme)
         local onText = (t[1] * 0.3 + t[2] * 0.59 + t[3] * 0.11) > 0.6 and 0.08 or 1
         for _, b in ipairs(picker.buttons) do
-            local on = b.key == skin
+            local on = b.key == chosen
             b.fill:SetVertexColor(t[1], t[2], t[3], on and 0.9 or 0)
             local c = on and onText or (b:IsMouseOver() and 1 or 0.7)
             b.label:SetTextColor(c, c, c)
         end
     end
 
-    for i, s in ipairs(SKINS) do
+    for i, s in ipairs(options) do
         local b = CreateFrame("Button", nil, picker)
-        b:SetSize(SKIN_BUTTON_W, SKIN_BUTTON_H)
-        b:SetPoint("LEFT", picker, "LEFT", 2 + (i - 1) * SKIN_BUTTON_W, 0)
+        b:SetSize(buttonW, PICKER_BUTTON_H)
+        b:SetPoint("LEFT", picker, "LEFT", 2 + (i - 1) * buttonW, 0)
         b.key = s.key
         b.fill = UI.CreatePill(b, "ARTWORK")
         -- The settings window's font, a size up and without an outline: the
@@ -475,7 +514,7 @@ local function CreateSkinPicker(parent)
         b.label:SetPoint("CENTER")
         b.label:SetText(s.label)
         b:SetScript("OnClick", function()
-            SetCompactSkin(s.key)
+            set(s.key)
             picker.Paint()
             if PVPHUB.compactWindow then PVPHUB:UpdateCompactWindow() end
             if picker.onChange then picker.onChange() end
@@ -1713,7 +1752,7 @@ local function UpdateCompactWindowImpl()
         cw.pillEmpty:SetShown(#items == 0)
         if #items == 0 then
             StyleCompactText(cw.pillEmpty, 11)
-            cw.pillEmpty:SetText("No rated specs on the overlay yet")
+            cw.pillEmpty:SetText(NoSpecPillsText())
             cw.pillEmpty:SetTextColor(unpack(HEADER_TEXT))
             width, height = cw.pillEmpty:GetStringWidth() + 8, 20
         end
@@ -2079,7 +2118,7 @@ local function PaintPillPreview(p)
         p.headName:ClearAllPoints()
         p.headName:SetPoint("CENTER")
         p.headName:SetWidth(0)
-        p.headName:SetText("No rated specs on the overlay yet")
+        p.headName:SetText(NoSpecPillsText())
         p.headName:SetTextColor(unpack(HEADER_TEXT))
         p.headName:Show()
         width, height = 200, 20
@@ -2172,7 +2211,7 @@ local function BuildAppearancePage(f, page, width)
     local skinLabel = SettingsText(page, 12, SET_MUTED)
     skinLabel:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, -28)
     skinLabel:SetText("Skin")
-    local picker = CreateSkinPicker(page)
+    local picker = CreateOptionPicker(page, SKINS, SKIN_BUTTON_W, CompactSkin, SetCompactSkin)
     picker:SetPoint("TOPLEFT", skinLabel, "BOTTOMLEFT", -2, -6)
     f.skinPicker = picker
 
@@ -2190,7 +2229,7 @@ local function BuildAppearancePage(f, page, width)
     swatch.ring = UI.CreatePanel(swatch, "ring", "OVERLAY", 0, 6)
     swatch.ring:SetVertexColor(1, 1, 1, 0.35)
     local pick = CreateFrame("Button", nil, bgRow, "UIPanelButtonTemplate")
-    pick:SetSize(116, 26)
+    pick:SetSize(100, 26)
     pick:SetPoint("LEFT", swatch, "RIGHT", 10, 0)
     pick:SetText("Pick color")
     UI.SkinButton(pick)
@@ -2199,6 +2238,13 @@ local function BuildAppearancePage(f, page, width)
     local noBackground = SettingsText(page, 12, SET_MUTED)
     noBackground:SetPoint("LEFT", bgRow, "LEFT", 0, 0)
     noBackground:SetText("The None skin has no background to color.")
+
+    -- Solo Ranks only: the bracket its pills show, beside the background
+    local soloLabel = SettingsText(page, 12, SET_MUTED)
+    soloLabel:SetPoint("TOPLEFT", bgLabel, "TOPLEFT", 240, 0)
+    soloLabel:SetText("Rank and rating from")
+    local soloPicker = CreateOptionPicker(page, SOLO_BRACKETS, SOLO_BUTTON_W, SoloRanksBracket, SetSoloRanksBracket)
+    soloPicker:SetPoint("TOPLEFT", soloLabel, "BOTTOMLEFT", -2, -6)
 
     local function OpenColorPicker()
         local c = cm.backgroundColor
@@ -2280,11 +2326,16 @@ local function BuildAppearancePage(f, page, width)
         local bare = CompactSkin() == "none"
         bgRow:SetShown(not bare)
         noBackground:SetShown(bare)
+        local solo = CompactSkin() == "minimal"
+        soloLabel:SetShown(solo)
+        soloPicker:SetShown(solo)
+        soloPicker.Paint()
         slider:SetValue(PVPHUB_SETTINGS.compactWindowScale)
         UIDropDownMenu_SetText(fontDrop, cm.selectedFont)
         PaintPreview(preview)
     end
     picker.onChange = page.Refresh
+    soloPicker.onChange = page.Refresh
 end
 
 -- --------------------------------------------------------------------------
