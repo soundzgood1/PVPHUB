@@ -1,3 +1,9 @@
+## v7.2.1 - Solo Ranks & Character List
+- NEW: Streamer Mode: with the Solo Ranks skin you can choose which rank and rating it shows: Best, Shuffle or Blitz (settings > Appearance). Best takes the better ladder rank, or the higher rating when a spec has no rank
+- Changed: Streamer Mode: in the Solo Ranks skin, pills glide to their new place and fade in and out instead of jumping. The highlight in the settings (Skin, Best/Shuffle/Blitz) slides to your choice
+- Changed: Streamer Mode: settings > Characters is easier to read. What is on the overlay is listed first under "Show", the rest under "Not shown", best rating first. Every row has its character, spec and the ratings of all five brackets, on a background in the class color
+- Fixed: Streamer Mode: with a black or very dark background color, picking a color in the wheel changed nothing. The color picker now opens bright enough to pick from
+
 ## v7.2.0 - Logged-in Character & Queue Estimates
 - NEW: Card view: a green dot marks the character you're logged in with, and a line separates it (and a pinned character) from the rest. Hover the card to see why it's at the top
 - NEW: Groups: the bar of the group your logged-in character is in shows a green dot, in both views, so you find it even when the group is collapsed

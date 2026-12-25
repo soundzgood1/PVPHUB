@@ -276,10 +276,10 @@ end
 -- Solo Ranks skin (key "minimal")
 -- --------------------------------------------------------------------------
 -- One pill per spec on the overlay, stacked: the spec's icon and its
--- highest rating in Solo Shuffle or Blitz (the brackets rated per spec),
--- with its ladder rank when the game reported one ("#207 - 2536"), the
--- border in the rating's color. No names. Uses the Shuffle/Blitz columns
--- that are switched on, both when neither is.
+-- rating in Solo Shuffle or Blitz (the brackets rated per spec), with its
+-- ladder rank when the game reported one ("#207 - 2536"), the border in the
+-- rating's color. No names. Which of the two brackets it shows is chosen
+-- under Skin (SOLO_BRACKETS).
 local SPEC_PILL_H, SPEC_PILL_GAP, SPEC_PILL_ICON = 34, 6, 24
 local PORTRAIT_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 
@@ -289,31 +289,59 @@ local function RatingRGB(rating)
     return tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255
 end
 
+-- The bracket a pill shows (compactMode.soloRanksBracket)
+local SOLO_BRACKETS = {
+    { key = "best", label = "Best", brackets = { "ratingShuffle", "ratingBlitz" },
+      tip = "Each spec's better ladder rank of Solo Shuffle and Blitz, or its higher rating when it has no rank in either." },
+    { key = "shuffle", label = "Shuffle", brackets = { "ratingShuffle" },
+      tip = "Only Solo Shuffle. Specs without a Solo Shuffle rating are left out." },
+    { key = "blitz", label = "Blitz", brackets = { "ratingBlitz" },
+      tip = "Only Blitz. Specs without a Blitz rating are left out." },
+}
+
+-- Until one is chosen it follows the Shuffle/Blitz columns, which decided
+-- it before there was a choice: the only one switched on, otherwise Best
+local function SoloRanksBracket()
+    local cm = PVPHUB_SETTINGS.compactMode
+    if cm.soloRanksBracket then return cm.soloRanksBracket end
+    local shuffle, blitz = cm.showRatings.ratingShuffle, cm.showRatings.ratingBlitz
+    if shuffle and not blitz then return "shuffle" end
+    if blitz and not shuffle then return "blitz" end
+    return "best"
+end
+
+local function SetSoloRanksBracket(key)
+    PVPHUB_SETTINGS.compactMode.soloRanksBracket = key
+end
+
 -- One item per spec row of the overlay (entries: { char, data,
--- pinnedSpecID }) that has a rating, best first
+-- pinnedSpecID }) that has a rating in the chosen bracket, best first
 local function SpecPillItems(entries)
-    local showRatings = PVPHUB_SETTINGS.compactMode.showRatings
-    local brackets = {}
-    for _, key in ipairs({ "ratingShuffle", "ratingBlitz" }) do
-        if showRatings[key] then brackets[#brackets + 1] = key end
+    local chosen = SoloRanksBracket()
+    local brackets = SOLO_BRACKETS[1].brackets
+    for _, option in ipairs(SOLO_BRACKETS) do
+        if option.key == chosen then brackets = option.brackets end
     end
-    if #brackets == 0 then brackets = { "ratingShuffle", "ratingBlitz" } end
 
     local items = {}
     for _, entry in ipairs(entries) do
         local data = entry.data
         local specID = entry.pinnedSpecID or data.specID or data.lastActiveSpecID
         local current = not PVPHUB._IsSeasonDataCurrent or PVPHUB._IsSeasonDataCurrent(data)
-        local best, bestKey = 0, nil
+        -- The better ladder rank wins, then the higher rating
+        local best
         for _, key in ipairs(brackets) do
             local ratings = data[key]
             local rating = current and specID and type(ratings) == "table" and ratings[specID] or 0
-            if rating > best then best, bestKey = rating, key end
+            if rating > 0 then
+                local rank = PVPHUB.GetLadderRank and PVPHUB.GetLadderRank(entry.char, key, specID)
+                local r, bestRank = rank or math.huge, best and best.rank or math.huge
+                if not best or r < bestRank or (r == bestRank and rating > best.rating) then
+                    best = { charKey = entry.char, data = data, specID = specID, rating = rating, bracketKey = key, rank = rank }
+                end
+            end
         end
-        if best > 0 then
-            local rank = PVPHUB.GetLadderRank and PVPHUB.GetLadderRank(entry.char, bestKey, specID)
-            items[#items + 1] = { charKey = entry.char, data = data, specID = specID, rating = best, bracketKey = bestKey, rank = rank }
-        end
+        if best then items[#items + 1] = best end
     end
     -- "Rank" in the sort list: best ladder rank first, the specs without
     -- one after them by rating. Every other choice keeps rating order.
@@ -327,6 +355,14 @@ local function SpecPillItems(entries)
         return a.charKey:lower() < b.charKey:lower()
     end)
     return items
+end
+
+-- Shown in place of the pills when there are none
+local function NoSpecPillsText()
+    local chosen = SoloRanksBracket()
+    if chosen == "shuffle" then return "No specs with a Solo Shuffle rating on the overlay yet" end
+    if chosen == "blitz" then return "No specs with a Blitz rating on the overlay yet" end
+    return "No rated specs on the overlay yet"
 end
 
 local function CreateSpecPill(parent)
@@ -345,6 +381,7 @@ local function CreateSpecPill(parent)
     p.text = p:CreateFontString(nil, "OVERLAY")
     p.text:SetFont(FALLBACK_FONT, 14, "")
     p.text:SetPoint("LEFT", p.icon, "RIGHT", 8, 0)
+    p:Hide()   -- LayoutSpecPills fades it in
     return p
 end
 
@@ -364,25 +401,118 @@ local function PaintSpecPill(p, item)
     return p.text:GetStringWidth()
 end
 
--- Stacks a pill per item down from parent's top left, all as wide as the
--- widest; returns the stack's width and height
-local function LayoutSpecPills(parent, pool, items)
-    local textW = 0
+-- Hides the pills at once and stops their animation (another skin, or
+-- nothing to show)
+local function HideSpecPills(pool)
+    if pool.driver then pool.driver:Hide() end
+    for _, p in ipairs(pool) do p:Hide() end
+end
+
+-- Puts the pills where they are at k (0 to 1) of the animation
+local function PlaceSpecPills(parent, pool, k, onSize)
+    local function Mix(from, to) return from + (to - from) * k end
+    for _, p in ipairs(pool) do
+        if p:IsShown() then
+            p.y, p.w = Mix(p.fromY, p.toY), Mix(p.fromW, p.toW)
+            p:ClearAllPoints()
+            p:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -p.y)
+            p:SetWidth(p.w)
+            p:SetAlpha(Mix(p.fromAlpha, p.toAlpha))
+            p.text:SetAlpha(Mix(p.fromText, 1))
+            if k >= 1 and p.toAlpha == 0 then p:Hide() end
+        end
+    end
+    pool.w, pool.h = Mix(pool.fromW, pool.toW), Mix(pool.fromH, pool.toH)
+    onSize(pool.w, pool.h)
+end
+
+-- Stacks a pill per item (at least one) down from parent's top left, all as
+-- wide as the widest. A change is animated: a spec keeps its pill, which
+-- glides to its new place, its text fading over when it changed; new pills
+-- fade in and dropped ones out. onSize gets the stack's width and height,
+-- every frame while they change.
+local function LayoutSpecPills(parent, pool, items, onSize)
+    local wasShown = false
+    local byKey, rest = {}, {}
+    for _, p in ipairs(pool) do
+        if p:IsShown() then wasShown = true end
+        if p:IsShown() and not byKey[p.itemKey] then
+            byKey[p.itemKey] = p
+        else
+            rest[#rest + 1] = p
+        end
+    end
+
+    -- Each item's pill: the one its spec has, otherwise a spare one
+    local textW, changed = 0, false
+    local list, keys, seen = {}, {}, {}
     for i, item in ipairs(items) do
-        pool[i] = pool[i] or CreateSpecPill(parent)
-        textW = math.max(textW, PaintSpecPill(pool[i], item))
+        local key = item.charKey .. ":" .. tostring(item.specID)
+        seen[key] = (seen[key] or 0) + 1
+        if seen[key] > 1 then key = key .. ":" .. seen[key] end   -- listed twice
+        keys[i] = key
+        list[i] = byKey[key] or false
+        byKey[key] = nil
+    end
+    for i, item in ipairs(items) do
+        local p = list[i] or table.remove(rest) or CreateSpecPill(parent)
+        list[i] = p
+        local oldText = p.text:GetText()
+        textW = math.max(textW, PaintSpecPill(p, item))
+        p.itemKey = keys[i]
+        p.nextY = (i - 1) * (SPEC_PILL_H + SPEC_PILL_GAP)
+        p.newText = p.text:GetText() ~= oldText
+        p.isNew = not p:IsShown()
     end
     -- GetStringWidth comes out a little short on scaled frames: some slack
     local width = 6 + SPEC_PILL_ICON + 8 + math.ceil(textW * 1.1) + 14
-    for i, p in ipairs(pool) do
-        p:SetShown(items[i] ~= nil)
-        if items[i] then
-            p:ClearAllPoints()
-            p:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -(i - 1) * (SPEC_PILL_H + SPEC_PILL_GAP))
-            p:SetWidth(width)
+    local height = #items * (SPEC_PILL_H + SPEC_PILL_GAP) - SPEC_PILL_GAP
+
+    for _, p in ipairs(list) do
+        if p.isNew then
+            p.y, p.w = p.nextY, width
+            p:SetAlpha(0)
+            p.text:SetAlpha(1)
+            p:Show()
+        elseif p.newText then
+            p.text:SetAlpha(0)
         end
+        if p.isNew or p.newText or p.toY ~= p.nextY or p.toW ~= width or p.toAlpha ~= 1 then changed = true end
+        p.toY, p.toW, p.toAlpha = p.nextY, width, 1
     end
-    return width, math.max(0, #items * (SPEC_PILL_H + SPEC_PILL_GAP) - SPEC_PILL_GAP)
+    for _, p in pairs(byKey) do   -- shown, but its spec is gone
+        if p.toAlpha ~= 0 then changed = true end
+        p.toW, p.toAlpha = width, 0
+        list[#list + 1] = p
+    end
+    for _, p in ipairs(rest) do
+        p:Hide()
+        list[#list + 1] = p
+    end
+    for i, p in ipairs(list) do pool[i] = p end
+
+    pool.toW, pool.toH = width, height
+    if not wasShown then pool.w, pool.h = width, height end
+    pool.driver = pool.driver or CreateFrame("Frame", nil, parent)
+    pool.driver:Show()
+    if changed then
+        for _, p in ipairs(pool) do
+            if p:IsShown() then
+                p.fromY, p.fromW, p.fromAlpha, p.fromText = p.y, p.w, p:GetAlpha(), p.text:GetAlpha()
+            end
+        end
+        pool.fromW, pool.fromH = pool.w, pool.h
+        pool.start, pool.goal = pool.now or 0, (pool.goal or 0) + 1
+        -- UI.Slide doesn't call back before the next frame: hold still until then
+        if wasShown then PlaceSpecPills(parent, pool, 0, onSize) end
+    end
+    -- Counts up to the next whole number for each change; UI.Slide jumps
+    -- there at once while the pills can't be seen
+    PVPHUB.UI.Slide(pool.driver, pool.goal, function(x)
+        pool.now = x
+        local span = pool.goal - pool.start
+        PlaceSpecPills(parent, pool, span > 0 and (x - pool.start) / span or 1, onSize)
+    end, not wasShown)
 end
 
 -- Keeps the floating toolbar on screen: under the overlay's left edge, or
@@ -436,37 +566,56 @@ local function HookOverlayPill(p)
     end)
 end
 
--- The Skin choice in the settings: the skins side by side, the chosen one
--- on a pill in the theme's color. picker.onChange runs after a change.
-local SKIN_BUTTON_W, SKIN_BUTTON_H = 82, 24   -- room for "Solo Ranks"
+-- A choice in the settings: its options ({ key, label, tip }) side by side,
+-- the chosen one on a pill in the theme's color, which slides to a new
+-- choice. get/set read and save the chosen key; picker.onChange runs after
+-- a change.
+local SKIN_BUTTON_W = 82   -- room for "Solo Ranks"
+local SOLO_BUTTON_W = 62
+local PICKER_BUTTON_H = 24
 
-local function CreateSkinPicker(parent)
+local function CreateOptionPicker(parent, options, buttonW, get, set)
     local UI = PVPHUB.UI
     local picker = CreateFrame("Frame", nil, parent)
-    picker:SetSize(SKIN_BUTTON_W * #SKINS + 4, SKIN_BUTTON_H + 4)
+    picker:SetSize(buttonW * #options + 4, PICKER_BUTTON_H + 4)
     picker.track = UI.CreatePill(picker, "BACKGROUND")
     picker.track:SetVertexColor(1, 1, 1, 0.06)
     picker.buttons = {}
 
-    function picker.Paint()
-        local skin = CompactSkin()
+    local thumb = CreateFrame("Frame", nil, picker)
+    thumb:SetSize(buttonW, PICKER_BUTTON_H)
+    thumb.fill = UI.CreatePill(thumb, "ARTWORK")
+
+    -- The highlight at x; the labels take its text color as it passes them
+    local function Place(x)
+        thumb:ClearAllPoints()
+        thumb:SetPoint("LEFT", picker, "LEFT", x, 0)
         local t = UI.ThemeColor()
+        thumb.fill:SetVertexColor(t[1], t[2], t[3], 0.9)
         -- Dark text on a light theme color (the grey of the Dark theme)
         local onText = (t[1] * 0.3 + t[2] * 0.59 + t[3] * 0.11) > 0.6 and 0.08 or 1
         for _, b in ipairs(picker.buttons) do
-            local on = b.key == skin
-            b.fill:SetVertexColor(t[1], t[2], t[3], on and 0.9 or 0)
-            local c = on and onText or (b:IsMouseOver() and 1 or 0.7)
+            local on = math.max(0, 1 - math.abs(x - b.x) / buttonW)
+            local off = b:IsMouseOver() and 1 or 0.7
+            local c = off + (onText - off) * on
             b.label:SetTextColor(c, c, c)
         end
     end
 
-    for i, s in ipairs(SKINS) do
+    function picker.Paint()
+        local chosen = get()
+        for _, b in ipairs(picker.buttons) do
+            if b.key == chosen then UI.Slide(thumb, b.x, Place) end
+        end
+    end
+
+    for i, s in ipairs(options) do
         local b = CreateFrame("Button", nil, picker)
-        b:SetSize(SKIN_BUTTON_W, SKIN_BUTTON_H)
-        b:SetPoint("LEFT", picker, "LEFT", 2 + (i - 1) * SKIN_BUTTON_W, 0)
+        b:SetSize(buttonW, PICKER_BUTTON_H)
+        b.x = 2 + (i - 1) * buttonW
+        b:SetPoint("LEFT", picker, "LEFT", b.x, 0)
+        b:SetFrameLevel(thumb:GetFrameLevel() + 1)   -- its label over the highlight
         b.key = s.key
-        b.fill = UI.CreatePill(b, "ARTWORK")
         -- The settings window's font, a size up and without an outline: the
         -- small game font got its outline from font addons, which smeared
         -- dark text on the light selected pill
@@ -475,7 +624,7 @@ local function CreateSkinPicker(parent)
         b.label:SetPoint("CENTER")
         b.label:SetText(s.label)
         b:SetScript("OnClick", function()
-            SetCompactSkin(s.key)
+            set(s.key)
             picker.Paint()
             if PVPHUB.compactWindow then PVPHUB:UpdateCompactWindow() end
             if picker.onChange then picker.onChange() end
@@ -1703,8 +1852,15 @@ local function UpdateCompactWindowImpl()
     if minimal then
         for _, row in ipairs(cw.rowPool or {}) do row:Hide() end
         local items = SpecPillItems(selected)
-        local width, height = LayoutSpecPills(cw.content, cw.pillPool, items)
-        for _, p in ipairs(cw.pillPool) do HookOverlayPill(p) end
+        if #items > 0 then
+            LayoutSpecPills(cw.content, cw.pillPool, items, function(width, height)
+                cw:SetSize(width + 16, height + 10)
+                PlaceToolbar()
+            end)
+            for _, p in ipairs(cw.pillPool) do HookOverlayPill(p) end
+        else
+            HideSpecPills(cw.pillPool)
+        end
         if not cw.pillEmpty then
             cw.pillEmpty = cw.content:CreateFontString(nil, "OVERLAY")
             cw.pillEmpty:SetFont(FALLBACK_FONT, 11, "")
@@ -1713,15 +1869,14 @@ local function UpdateCompactWindowImpl()
         cw.pillEmpty:SetShown(#items == 0)
         if #items == 0 then
             StyleCompactText(cw.pillEmpty, 11)
-            cw.pillEmpty:SetText("No rated specs on the overlay yet")
+            cw.pillEmpty:SetText(NoSpecPillsText())
             cw.pillEmpty:SetTextColor(unpack(HEADER_TEXT))
-            width, height = cw.pillEmpty:GetStringWidth() + 8, 20
+            cw:SetSize(cw.pillEmpty:GetStringWidth() + 24, 30)
+            PlaceToolbar()
         end
-        cw:SetSize(width + 16, height + 10)
-        PlaceToolbar()
         return
     end
-    for _, p in ipairs(cw.pillPool) do p:Hide() end
+    HideSpecPills(cw.pillPool)
     if cw.pillEmpty then cw.pillEmpty:Hide() end
 
     local visibleCharCount = 0
@@ -1794,14 +1949,13 @@ end
 -- Characters, Brackets, Behavior) and the chosen page beside it. The last
 -- page opened is remembered (PVPHUB_SETTINGS.compactSettingsPage).
 
-local SET_W, SET_H   = 640, 480
+local SET_W, SET_H   = 720, 480
 local SET_HEADER_H   = 52
 local SET_SIDEBAR_W  = 164
 local SET_PAD        = 20
 local SET_FONT       = "Fonts\\FRIZQT__.TTF"
 local SET_TEXT       = { 0.93, 0.92, 0.95 }
 local SET_MUTED      = { 0.62, 0.61, 0.68 }
-local CHAR_ROW_H, SPEC_ROW_H = 34, 28
 
 local SETTINGS_PAGES = {
     { key = "appearance", label = "Appearance", icon = "Interface\\Icons\\Ability_Hunter_EagleEye" },
@@ -1883,17 +2037,6 @@ end
 local function RatingText(rating)
     if rating and rating > 0 then return GetRatingColor(rating) .. rating .. "|r" end
     return "|cff555555-|r"
-end
-
--- On the overlay: picked (no rated spec yet) or with a pinned spec
-local function IsOnOverlay(charKey)
-    local cm = PVPHUB_SETTINGS.compactMode
-    local pins = cm.pinnedSpecs and cm.pinnedSpecs[charKey]
-    if pins and next(pins) then return true end
-    for _, key in ipairs(cm.selectedChars) do
-        if key == charKey then return true end
-    end
-    return false
 end
 
 local function SettingsText(parent, size, color)
@@ -2067,24 +2210,27 @@ local function PaintPillPreview(p)
     local items = SpecPillItems(OverlayEntries())
     local total = #items
     while #items > PREVIEW_MAX_PILLS do table.remove(items) end
-    local width, height = LayoutSpecPills(p, p.pills, items)
-    p:SetScale(math.min(1, (PREVIEW_STAGE_H - 12) / math.max(height, 1)))
+    local function Fit(width, height)
+        p:SetScale(math.min(1, (PREVIEW_STAGE_H - 12) / math.max(height, 1)))
+        p:SetSize(width, height)
+    end
+    if #items > 0 then LayoutSpecPills(p, p.pills, items, Fit) end
     if p.caption then
         p.caption:SetText(total > #items
             and string.format("Live preview (+%d more on the overlay)", total - #items)
             or "Live preview")
     end
     if #items == 0 then
+        HideSpecPills(p.pills)
         StyleCompactText(p.headName, 11)
         p.headName:ClearAllPoints()
         p.headName:SetPoint("CENTER")
         p.headName:SetWidth(0)
-        p.headName:SetText("No rated specs on the overlay yet")
+        p.headName:SetText(NoSpecPillsText())
         p.headName:SetTextColor(unpack(HEADER_TEXT))
         p.headName:Show()
-        width, height = 200, 20
+        Fit(200, 20)
     end
-    p:SetSize(width, height)
 end
 
 local function PaintPreview(p)
@@ -2093,7 +2239,7 @@ local function PaintPreview(p)
         PaintPillPreview(p)
         return
     end
-    for _, pill in ipairs(p.pills) do pill:Hide() end
+    HideSpecPills(p.pills)
     p:SetScale(1)
     if p.caption then p.caption:SetText("Live preview") end
 
@@ -2172,7 +2318,7 @@ local function BuildAppearancePage(f, page, width)
     local skinLabel = SettingsText(page, 12, SET_MUTED)
     skinLabel:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 0, -28)
     skinLabel:SetText("Skin")
-    local picker = CreateSkinPicker(page)
+    local picker = CreateOptionPicker(page, SKINS, SKIN_BUTTON_W, CompactSkin, SetCompactSkin)
     picker:SetPoint("TOPLEFT", skinLabel, "BOTTOMLEFT", -2, -6)
     f.skinPicker = picker
 
@@ -2190,7 +2336,7 @@ local function BuildAppearancePage(f, page, width)
     swatch.ring = UI.CreatePanel(swatch, "ring", "OVERLAY", 0, 6)
     swatch.ring:SetVertexColor(1, 1, 1, 0.35)
     local pick = CreateFrame("Button", nil, bgRow, "UIPanelButtonTemplate")
-    pick:SetSize(116, 26)
+    pick:SetSize(100, 26)
     pick:SetPoint("LEFT", swatch, "RIGHT", 10, 0)
     pick:SetText("Pick color")
     UI.SkinButton(pick)
@@ -2200,8 +2346,30 @@ local function BuildAppearancePage(f, page, width)
     noBackground:SetPoint("LEFT", bgRow, "LEFT", 0, 0)
     noBackground:SetText("The None skin has no background to color.")
 
+    -- Solo Ranks only: the bracket its pills show, beside the background
+    local soloLabel = SettingsText(page, 12, SET_MUTED)
+    soloLabel:SetPoint("TOPLEFT", bgLabel, "TOPLEFT", 240, 0)
+    soloLabel:SetText("Rank and rating from")
+    local soloPicker = CreateOptionPicker(page, SOLO_BRACKETS, SOLO_BUTTON_W, SoloRanksBracket, SetSoloRanksBracket)
+    soloPicker:SetPoint("TOPLEFT", soloLabel, "BOTTOMLEFT", -2, -6)
+
+    -- On a (nearly) black color the picker's wheel does nothing visible: its
+    -- brightness is at the bottom, so every hue stays black. For those it
+    -- opens at medium brightness; the saved color stays until another one is
+    -- picked, and comes back on Cancel.
+    local PICKER_DARK, PICKER_START = 0.25, 0.5
+
     local function OpenColorPicker()
         local c = cm.backgroundColor
+        local alpha = c[4] or 0.8
+        local start, picked = { c[1], c[2], c[3] }, true
+        local value = math.max(c[1], c[2], c[3])
+        if value < PICKER_DARK then
+            picked = false
+            for i = 1, 3 do
+                start[i] = value > 0 and c[i] / value * PICKER_START or PICKER_START
+            end
+        end
         local function Apply(r, g, b, a)
             cm.backgroundColor = { r, g, b, a }
             PaintCompactShell()
@@ -2214,16 +2382,18 @@ local function BuildAppearancePage(f, page, width)
         end
         local function FromPicker()
             local r, g, b = ColorPickerFrame:GetColorRGB()
+            if math.max(math.abs(r - start[1]), math.abs(g - start[2]), math.abs(b - start[3])) > 0.01 then
+                picked = true
+            end
+            if not picked then r, g, b = c[1], c[2], c[3] end
             Apply(r, g, b, ColorPickerFrame:GetColorAlpha())
         end
         ColorPickerFrame:SetupColorPickerAndShow({
             swatchFunc = FromPicker,
             opacityFunc = FromPicker,
-            cancelFunc = function(prev)
-                if prev then Apply(prev.r, prev.g, prev.b, prev.a) end
-            end,
-            hasOpacity = true, opacity = c[4],
-            r = c[1], g = c[2], b = c[3],
+            cancelFunc = function() Apply(c[1], c[2], c[3], alpha) end,
+            hasOpacity = true, opacity = alpha,
+            r = start[1], g = start[2], b = start[3],
         })
     end
     swatch:SetScript("OnClick", OpenColorPicker)
@@ -2280,71 +2450,196 @@ local function BuildAppearancePage(f, page, width)
         local bare = CompactSkin() == "none"
         bgRow:SetShown(not bare)
         noBackground:SetShown(bare)
+        local solo = CompactSkin() == "minimal"
+        soloLabel:SetShown(solo)
+        soloPicker:SetShown(solo)
+        soloPicker.Paint()
         slider:SetValue(PVPHUB_SETTINGS.compactWindowScale)
         UIDropDownMenu_SetText(fontDrop, cm.selectedFont)
         PaintPreview(preview)
     end
     picker.onChange = page.Refresh
+    soloPicker.onChange = page.Refresh
 end
 
 -- --------------------------------------------------------------------------
 -- Characters page
 -- --------------------------------------------------------------------------
--- Every character with a switch for the overlay. A character with a rated
--- spec lists those specs under it, each with its own switch (pinned specs,
--- see PromoteToMultiSpecIfNeeded); one without shows as a single row that
--- follows its current spec. Rows are pooled.
+-- Every spec that can be on the overlay as a row with its switch, in two
+-- sections: "Show" (switched on) and "Not shown", each best rating first.
+-- A character with a rated spec has a row per rated spec (pinned specs, see
+-- PromoteToMultiSpecIfNeeded); one without has a single row that follows
+-- its current spec. A character's rows stay together: the first has its
+-- name, the ones under it only their spec. All five brackets are columns;
+-- 2v2, 3v3 and RBG belong to the character, so the rows under the first
+-- show "^" for them, as on the overlay. Rows are pooled.
+
+local LIST_ROW_H, LIST_SUB_H, LIST_SECTION_H = 38, 28, 30
+local LIST_COL_W, LIST_SWITCH_W = 44, 46
+
+-- The center of a bracket's column, from the row's right edge
+local function ListColumnX(i)
+    return -(LIST_SWITCH_W + (#COMPACT_BRACKET_ORDER - i) * LIST_COL_W + LIST_COL_W / 2)
+end
 
 local function CharacterRow(parent)
     local r = CreateFrame("Button", nil, parent)
+    -- The class color, fading out to the right
+    r.tint = r:CreateTexture(nil, "BACKGROUND")
+    r.tint:SetAllPoints()
+    r.tint:SetColorTexture(1, 1, 1, 1)
     r.hl = r:CreateTexture(nil, "HIGHLIGHT")
     r.hl:SetAllPoints()
-    r.hl:SetColorTexture(1, 1, 1, 0.03)
+    r.hl:SetColorTexture(1, 1, 1, 0.04)
     r.icon = r:CreateTexture(nil, "ARTWORK")
-    r.icon:SetSize(18, 18)
-    r.icon:SetPoint("LEFT", r, "LEFT", 26, 0)
     r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.icon:SetPoint("CENTER", r, "LEFT", 21, 0)
     r.name = SettingsText(r, 13)
-    r.sub = SettingsText(r, 11, SET_MUTED)
-    r.sub:SetPoint("LEFT", r.name, "RIGHT", 8, -1)
+    r.sub = SettingsText(r, 11, { 0.76, 0.75, 0.81 })
+    r.cells = {}
+    for i = 1, #COMPACT_BRACKET_ORDER do
+        r.cells[i] = SettingsText(r, 12)
+        r.cells[i]:SetJustifyH("CENTER")
+        r.cells[i]:SetPoint("CENTER", r, "RIGHT", ListColumnX(i), 0)
+    end
     r.switch = SettingsSwitch(r, function(on)
         if r.onToggle then r.onToggle(on) end
     end)
     r.switch:SetPoint("RIGHT", r, "RIGHT", -6, 0)
-    r.rating = SettingsText(r, 12)
-    r.rating:SetJustifyH("RIGHT")
-    r.rating:SetPoint("RIGHT", r, "RIGHT", -48, 0)
-    r.line = r:CreateTexture(nil, "BACKGROUND")
-    r.line:SetColorTexture(1, 1, 1, 0.06)
-    r.line:SetHeight(1)
-    r.line:SetPoint("BOTTOMLEFT")
-    r.line:SetPoint("BOTTOMRIGHT")
-    r:SetScript("OnClick", function(self)
-        if self.switch:IsShown() then self.switch:Click() end
-    end)
+    r:SetScript("OnClick", function(self) self.switch:Click() end)
     return r
 end
 
--- kind: "char" (a switch), "head" (a character with spec rows, no switch)
--- or "spec" (indented, with the spec's icon). Character names are in their
--- class color.
-local function PaintCharacterRow(r, kind, color, name, sub, rating)
-    r.icon:SetShown(kind == "spec")
-    r.switch:SetShown(kind ~= "head")
-    r.hl:SetAlpha(kind == "head" and 0 or 1)
+-- row: { charKey, data, specID, name, realm, on, isSub, online }
+local function PaintCharacterRow(r, row, width)
+    local color = RAID_CLASS_COLORS[row.data.class or ""] or { r = 0.6, g = 0.6, b = 0.6 }
+    local strength = row.on and 0.38 or 0.2
+    r.tint:SetGradient("HORIZONTAL", CreateColor(color.r, color.g, color.b, strength),
+        CreateColor(color.r, color.g, color.b, 0))
+
+    local info = row.specID and GetCachedSpecInfo(row.specID)
+    local specName = info and info.name or "Spec"
+    r.icon:SetShown(info ~= nil)
+    r.icon:SetTexture(info and info.icon)
+    r.icon:SetSize(row.isSub and 18 or 24, row.isSub and 18 or 24)
+
+    local textW = width - 42 - LIST_SWITCH_W - #COMPACT_BRACKET_ORDER * LIST_COL_W - 4
     r.name:ClearAllPoints()
-    if kind == "spec" then
-        r.name:SetPoint("LEFT", r.icon, "RIGHT", 8, 0)
+    r.sub:ClearAllPoints()
+    r.name:SetWidth(textW)
+    r.sub:SetWidth(textW)
+    r.sub:SetShown(not row.isSub)
+    -- The logged-in character's green dot, as on the overlay; on a row under
+    -- the first only for the spec they are in
+    local dot = " |TInterface\\Common\\Indicator-Green:12|t"
+    if row.isSub then
+        r.name:SetPoint("LEFT", r, "LEFT", 42, 0)
         r.name:SetFont(SET_FONT, 12, "")
         r.name:SetTextColor(unpack(SET_TEXT))
+        r.name:SetText(specName .. (row.online and row.isCurrentSpec and dot or ""))
     else
-        r.name:SetPoint("LEFT", r, "LEFT", 6, 0)
+        r.name:SetPoint("BOTTOMLEFT", r, "LEFT", 42, 1)
+        r.sub:SetPoint("TOPLEFT", r, "LEFT", 42, -2)
+        -- White: the class color is behind it, and the same color on top of
+        -- it is hard to read
         r.name:SetFont(SET_FONT, 13, "")
-        r.name:SetTextColor(color and color.r or 0.9, color and color.g or 0.9, color and color.b or 0.9)
+        r.name:SetTextColor(1, 1, 1)
+        r.name:SetText(row.name .. (row.online and dot or ""))
+        r.sub:SetText(info and (specName .. "  -  " .. row.realm) or row.realm)
     end
-    r.name:SetText(name)
-    r.sub:SetText(sub or "")
-    r.rating:SetText(rating or "")
+
+    for i, bracket in ipairs(COMPACT_BRACKET_ORDER) do
+        local rating = row.ratings[bracket.key]
+        local perSpec = bracket.key == "ratingShuffle" or bracket.key == "ratingBlitz"
+        if row.isSub and not perSpec and rating > 0 then
+            r.cells[i]:SetText("|cff666666^|r")
+        else
+            r.cells[i]:SetText(RatingText(rating))
+        end
+    end
+    r.switch:SetChecked(row.on)
+end
+
+-- A row's current-season rating per bracket (Shuffle/Blitz: its spec's; 0
+-- without one)
+local function ListRatings(data, specID)
+    local current = not PVPHUB._IsSeasonDataCurrent or PVPHUB._IsSeasonDataCurrent(data)
+    local ratings = {}
+    for _, bracket in ipairs(COMPACT_BRACKET_ORDER) do
+        local value = data[bracket.key]
+        if type(value) == "table" then value = specID and value[specID] end
+        ratings[bracket.key] = current and type(value) == "number" and value or 0
+    end
+    return ratings
+end
+
+-- The rows of a character: one per spec rated in Shuffle or Blitz, or one
+-- for the character
+local function CharacterListRows(key, data)
+    local cm = PVPHUB_SETTINGS.compactMode
+    local rows = {}
+    local currentSpec = data.specID or data.lastActiveSpecID
+    local function Add(specID, on, toggle)
+        rows[#rows + 1] = {
+            charKey = key, data = data, specID = specID, on = on, toggle = toggle,
+            name = key:match("^(.-)%-") or key, realm = key:match("%-(.+)$") or "",
+            online = key == GetFullName(), isCurrentSpec = specID == currentSpec,
+            ratings = ListRatings(data, specID),
+        }
+    end
+
+    if GetDistinctRatedSpecCount(data) < 1 then
+        local selected = false
+        for _, k in ipairs(cm.selectedChars) do
+            if k == key then selected = true; break end
+        end
+        Add(currentSpec, selected, function(on) PVPHUB:ToggleCompactCharacter(key, on) end)
+        return rows
+    end
+
+    local pins, seen = cm.pinnedSpecs[key], {}
+    for _, bracketKey in ipairs({ "ratingShuffle", "ratingBlitz" }) do
+        local bracketData = data[bracketKey]
+        if type(bracketData) == "table" then
+            for specID, rating in pairs(bracketData) do
+                if rating and rating > 0 and not seen[specID] then
+                    seen[specID] = true
+                    Add(specID, pins and pins[specID] and true or false, function(on)
+                        cm.pinnedSpecs[key] = cm.pinnedSpecs[key] or {}
+                        cm.pinnedSpecs[key][specID] = on or nil
+                        if PVPHUB.compactWindow and PVPHUB.compactWindow:IsShown() then
+                            PVPHUB:UpdateCompactWindow()
+                        end
+                    end)
+                end
+            end
+        end
+    end
+    return rows
+end
+
+-- Puts rows in list order: characters by their best rating among these
+-- rows, and a character's specs by theirs
+local function SortListRows(rows)
+    local charBest = {}
+    for _, row in ipairs(rows) do
+        row.best = math.max(row.ratings.ratingShuffle, row.ratings.ratingBlitz)
+        for _, rating in pairs(row.ratings) do
+            charBest[row.charKey] = math.max(charBest[row.charKey] or 0, rating)
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.charKey ~= b.charKey then
+            local ba, bb = charBest[a.charKey], charBest[b.charKey]
+            if ba ~= bb then return ba > bb end
+            return a.charKey < b.charKey
+        end
+        if a.best ~= b.best then return a.best > b.best end
+        return (a.specID or 0) < (b.specID or 0)
+    end)
+    for i, row in ipairs(rows) do
+        row.isSub = i > 1 and rows[i - 1].charKey == row.charKey
+    end
 end
 
 local function BuildCharactersPage(f, page, width)
@@ -2357,9 +2652,6 @@ local function BuildCharactersPage(f, page, width)
     search:SetAutoFocus(false)
     search:SetMaxLetters(40)
     if search.Instructions then search.Instructions:SetText("Search characters") end
-    local count = SettingsText(page, 12, SET_MUTED)
-    count:SetPoint("RIGHT", page, "TOPRIGHT", 0, -13)
-    count:SetJustifyH("RIGHT")
 
     local hideRow = OptionRow(page, width, "Hide characters without a rating", nil, function(on)
         cm.hideNoRating = on
@@ -2374,11 +2666,25 @@ local function BuildCharactersPage(f, page, width)
         page.Refresh()
         if PVPHUB.compactWindow and PVPHUB.compactWindow:IsShown() then PVPHUB:UpdateCompactWindow() end
     end)
-    hideRow:SetPoint("TOPLEFT", page, "TOPLEFT", 0, -34)
+    hideRow:SetPoint("TOPLEFT", page, "TOPLEFT", 0, -30)
     f.hideNoRatingCheckbox = hideRow.switch
 
+    -- The columns' names, above the scrolling list
+    local header = CreateFrame("Frame", nil, page)
+    header:SetPoint("TOPLEFT", hideRow, "BOTTOMLEFT", 0, -4)
+    header:SetSize(listW, 18)
+    local headName = SettingsText(header, 11, SET_MUTED)
+    headName:SetPoint("LEFT", header, "LEFT", 10, 0)
+    headName:SetText("Character")
+    for i, bracket in ipairs(COMPACT_BRACKET_ORDER) do
+        local fs = SettingsText(header, 11, SET_MUTED)
+        fs:SetJustifyH("CENTER")
+        fs:SetPoint("CENTER", header, "RIGHT", ListColumnX(i), 0)
+        fs:SetText(bracket.name)
+    end
+
     local scroll = CreateFrame("ScrollFrame", nil, page, "ScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", hideRow, "BOTTOMLEFT", 0, -6)
+    scroll:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
     scroll:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -14, 0)
     ApplyModernScrollbarStyling(scroll, UI_CONSTANTS.COLORS)
     PVPHUB.EnableSmoothScroll(scroll, 40)
@@ -2387,8 +2693,18 @@ local function BuildCharactersPage(f, page, width)
     scroll:SetScrollChild(list)
     f.charScrollFrame = scroll
 
+    local function Section(title)
+        local s = CreateFrame("Frame", nil, list)
+        s:SetSize(listW, LIST_SECTION_H)
+        s.title = SettingsText(s, 13)
+        s.title:SetPoint("BOTTOMLEFT", s, "BOTTOMLEFT", 10, 7)
+        s.title:SetText(title)
+        s.count = SettingsText(s, 11, SET_MUTED)
+        s.count:SetPoint("LEFT", s.title, "RIGHT", 7, 0)
+        return s
+    end
+    local shownSection, otherSection = Section("Show"), Section("Not shown")
     local empty = SettingsText(list, 12, SET_MUTED)
-    empty:SetPoint("TOPLEFT", list, "TOPLEFT", 4, -12)
 
     local rows = {}
 
@@ -2399,130 +2715,80 @@ local function BuildCharactersPage(f, page, width)
         if current and current ~= "" then
             PVPHUB_DB[current] = PVPHUB_DB[current] or {}
             local own = PVPHUB_DB[current]
-            if not own.class then
-                own.class = select(2, UnitClass("player"))
-                own.race = select(2, UnitRace("player"))
-                own.gender = UnitSex("player")
-            end
+            own.class = select(2, UnitClass("player"))
+            own.race = own.race or select(2, UnitRace("player"))
+            own.gender = own.gender or UnitSex("player")
         end
 
         local query = (search:GetText() or ""):lower()
-        local total, onOverlay, keys = 0, 0, {}
+        local shown, others = {}, {}
         for key, data in pairs(PVPHUB_DB) do
             if type(data) == "table" and key:find("-", 1, true) and not IsCharacterHidden(key)
                and (not cm.hideNoRating or compactHasAnyRating(data)) then
                 -- Settings can open before the overlay ever updated, so
                 -- characters graduate to spec rows here too
                 PromoteToMultiSpecIfNeeded(key, data)
-                total = total + 1
-                if IsOnOverlay(key) then onOverlay = onOverlay + 1 end
                 if query == "" or key:lower():find(query, 1, true) then
-                    keys[#keys + 1] = key
+                    for _, row in ipairs(CharacterListRows(key, data)) do
+                        table.insert(row.on and shown or others, row)
+                    end
                 end
             end
         end
-        table.sort(keys)
-        count:SetText(string.format("%d of %d on the overlay", onOverlay, total))
 
         local n, y = 0, 0
-        local function NextRow(kind)
-            n = n + 1
-            local r = rows[n] or CharacterRow(list)
-            rows[n] = r
-            r:ClearAllPoints()
-            r:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -y)
-            r:SetSize(listW, kind == "spec" and SPEC_ROW_H or CHAR_ROW_H)
-            y = y + r:GetHeight()
-            r:Show()
-            return r
-        end
-
-        for _, key in ipairs(keys) do
-            local data = PVPHUB_DB[key]
-            if key == current then data.class = select(2, UnitClass("player")) end
-            local color = RAID_CLASS_COLORS[data.class or ""]
-            local name = key:match("^(.-)%-") or key
-            local realm = key:match("%-(.+)$") or ""
-            -- The logged-in character's green dot, as on the overlay
-            if key == current then name = name .. " |TInterface\\Common\\Indicator-Green:12|t" end
-
-            if GetDistinctRatedSpecCount(data) < 1 then
-                -- No rated spec yet: one switch, the row follows the
-                -- current spec
-                local r = NextRow("char")
-                PaintCharacterRow(r, "char", color, name, realm, RatingText(BestRating(data)))
-                local selected = false
-                for _, k in ipairs(cm.selectedChars) do
-                    if k == key then selected = true; break end
-                end
-                r.switch:SetChecked(selected)
-                r.line:Show()
+        local function PlaceSection(section, sectionRows)
+            section:ClearAllPoints()
+            section:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -y)
+            section.count:SetText(#sectionRows)
+            y = y + LIST_SECTION_H
+            SortListRows(sectionRows)
+            for i, row in ipairs(sectionRows) do
+                n = n + 1
+                local r = rows[n] or CharacterRow(list)
+                rows[n] = r
+                -- A gap between characters, none between one's specs
+                if i > 1 and not row.isSub then y = y + 2 end
+                local height = row.isSub and LIST_SUB_H or LIST_ROW_H
+                r:ClearAllPoints()
+                r:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -y)
+                r:SetSize(listW, height)
+                y = y + height
+                PaintCharacterRow(r, row, listW)
                 r.onToggle = function(on)
-                    PVPHUB:ToggleCompactCharacter(key, on)
+                    row.toggle(on)
                     page.Refresh()
                 end
-            else
-                local head = NextRow("head")
-                PaintCharacterRow(head, "head", color, name, realm, nil)
-                head.line:Hide()
-                head.onToggle = nil
-
-                -- Every spec that has earned a rating in Shuffle or Blitz,
-                -- best first
-                local specs, bySpec = {}, {}
-                for _, bracketKey in ipairs({ "ratingShuffle", "ratingBlitz" }) do
-                    local bracketData = data[bracketKey]
-                    if type(bracketData) == "table" then
-                        for specID, rating in pairs(bracketData) do
-                            if rating and rating > 0 then
-                                if not bySpec[specID] then
-                                    bySpec[specID] = { specID = specID, best = rating }
-                                    specs[#specs + 1] = bySpec[specID]
-                                elseif rating > bySpec[specID].best then
-                                    bySpec[specID].best = rating
-                                end
-                            end
-                        end
-                    end
-                end
-                table.sort(specs, function(a, b) return a.best > b.best end)
-                head.rating:SetText(string.format("|cff9a97a6%d %s|r", #specs, #specs == 1 and "spec" or "specs"))
-
-                local currentSpec = data.specID or data.lastActiveSpecID
-                local pins = cm.pinnedSpecs[key]
-                for i, spec in ipairs(specs) do
-                    local r = NextRow("spec")
-                    local info = GetCachedSpecInfo(spec.specID)
-                    r.icon:SetTexture(info and info.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-                    local specName = info and info.name or "Spec"
-                    -- Only the logged-in character's spec: the others' last
-                    -- spec isn't "online"
-                    if key == current and spec.specID == currentSpec then
-                        specName = specName .. " |TInterface\\Common\\Indicator-Green:10|t"
-                    end
-                    PaintCharacterRow(r, "spec", color, specName, nil, RatingText(spec.best))
-                    r.switch:SetChecked(pins and pins[spec.specID] and true or false)
-                    r.line:SetShown(i == #specs)
-                    r.onToggle = function(on)
-                        cm.pinnedSpecs[key] = cm.pinnedSpecs[key] or {}
-                        cm.pinnedSpecs[key][spec.specID] = on or nil
-                        if PVPHUB.compactWindow and PVPHUB.compactWindow:IsShown() then
-                            PVPHUB:UpdateCompactWindow()
-                        end
-                        page.Refresh()
-                    end
-                end
+                r:Show()
             end
+        end
+        local any = #shown + #others > 0
+        shownSection:SetShown(any)
+        otherSection:SetShown(#others > 0)
+        empty:ClearAllPoints()
+        empty:SetShown(#shown == 0)
+        if any then
+            PlaceSection(shownSection, shown)
+            if #shown == 0 then
+                empty:SetPoint("TOPLEFT", list, "TOPLEFT", 10, -y)
+                empty:SetText(query ~= "" and "No matches here"
+                    or "Nothing on the overlay yet. Switch on a character below.")
+                y = y + 22
+            end
+            if #others > 0 then
+                y = y + 6
+                PlaceSection(otherSection, others)
+            end
+        else
+            empty:SetPoint("TOPLEFT", list, "TOPLEFT", 10, -12)
+            empty:SetText(query ~= "" and "No characters match"
+                or "No characters found. Log in with each character and open PVPHUB.")
         end
         for i = n + 1, #rows do
             rows[i]:Hide()
             rows[i].onToggle = nil
         end
         list:SetHeight(math.max(y, 1))
-
-        empty:SetShown(#keys == 0)
-        empty:SetText(query ~= "" and "No characters match"
-            or "No characters found. Log in with each character and open PVPHUB.")
         hideRow.switch:SetChecked(cm.hideNoRating or false)
     end
 
