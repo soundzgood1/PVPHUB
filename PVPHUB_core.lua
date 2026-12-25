@@ -9367,10 +9367,30 @@ SlashCmdList["PVPHUB"] = function(msg)
             end)
             qtOutlineCheckbox:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
+            -- Icon of the queued spec left of the bracket name
+            if PVPHUB_SETTINGS.queueTimer.showSpecIcon == nil then PVPHUB_SETTINGS.queueTimer.showSpecIcon = true end
+            local qtSpecIconCheckbox = CreateFrame("CheckButton", nil, qtContent, "InterfaceOptionsCheckButtonTemplate")
+            qtSpecIconCheckbox:SetPoint("TOPLEFT", qtOutlineCheckbox, "BOTTOMLEFT", 0, -2)
+            qtSpecIconCheckbox.Text:SetText("Show Spec Icon")
+            qtSpecIconCheckbox.tooltipText = "Show the icon of the spec you're queued as next to the bracket name"
+            qtSpecIconCheckbox:SetChecked(PVPHUB_SETTINGS.queueTimer.showSpecIcon)
+            qtSpecIconCheckbox:SetScript("OnClick", function(self)
+                if not PVPHUB_SETTINGS.queueTimer then PVPHUB_SETTINGS.queueTimer = {} end
+                PVPHUB_SETTINGS.queueTimer.showSpecIcon = self:GetChecked() and true or false
+                if PVPHUB.QueueTimer then PVPHUB.QueueTimer:Update() end
+            end)
+            qtSpecIconCheckbox:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+                GameTooltip:SetText("Show Spec Icon", 1, 1, 1)
+                GameTooltip:AddLine("Show the icon of the spec you're queued as, left of the bracket name", 0.7, 0.7, 0.7, true)
+                GameTooltip:Show()
+            end)
+            qtSpecIconCheckbox:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
             -- Hide the hover tooltip on the queue timer rows
             if PVPHUB_SETTINGS.queueTimer.hideTooltip == nil then PVPHUB_SETTINGS.queueTimer.hideTooltip = false end
             local qtHideTooltipCheckbox = CreateFrame("CheckButton", nil, qtContent, "InterfaceOptionsCheckButtonTemplate")
-            qtHideTooltipCheckbox:SetPoint("TOPLEFT", qtOutlineCheckbox, "BOTTOMLEFT", 0, -2)
+            qtHideTooltipCheckbox:SetPoint("TOPLEFT", qtSpecIconCheckbox, "BOTTOMLEFT", 0, -2)
             qtHideTooltipCheckbox.Text:SetText("Hide Hover Tooltip")
             qtHideTooltipCheckbox.tooltipText = "Don't show a tooltip when hovering over the queue timer"
             qtHideTooltipCheckbox:SetChecked(PVPHUB_SETTINGS.queueTimer.hideTooltip)

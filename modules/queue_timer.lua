@@ -565,8 +565,12 @@ local function PaintGlow(glow, edge, wash)
 end
 
 -- Shows the icon of `specID` left of the row's bracket name, or no icon when
--- there's none. Call before ApplyRowPadding, which makes room for it.
+-- there's none or "Show Spec Icon" is off. Call before ApplyRowPadding, which
+-- makes room for it.
 local function SetRowSpecIcon(row, specID)
+    if PVPHUB_SETTINGS and PVPHUB_SETTINGS.queueTimer and PVPHUB_SETTINGS.queueTimer.showSpecIcon == false then
+        specID = nil
+    end
     if row._specID ~= specID then
         row._specID = specID
         row._specTexture = specID and select(4, GetSpecializationInfoByID(specID)) or nil
@@ -1866,6 +1870,9 @@ queueEventFrame:SetScript("OnEvent", function(self, event, arg1)
         end
         if PVPHUB_SETTINGS.queueTimer.hideInInstances == nil then
             PVPHUB_SETTINGS.queueTimer.hideInInstances = true
+        end
+        if PVPHUB_SETTINGS.queueTimer.showSpecIcon == nil then
+            PVPHUB_SETTINGS.queueTimer.showSpecIcon = true
         end
         if PVPHUB_SETTINGS.queueTimer.hideTooltip == nil then
             PVPHUB_SETTINGS.queueTimer.hideTooltip = false
