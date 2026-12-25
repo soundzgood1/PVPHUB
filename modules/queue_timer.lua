@@ -189,13 +189,27 @@ local DISPLAY_NAME_TO_BRACKET_KEY = {
     ["Rated BG"] = "ratingRBG",
 }
 
--- Shuffle and Blitz are rated per spec: their MMR belongs to the current
+-- Shuffle and Blitz are rated per spec: their MMR belongs to the queued
 -- spec only. 2v2, 3v3 and Rated BG are rated per character.
 local PER_SPEC_BRACKETS = { ratingShuffle = true, ratingBlitz = true }
 
--- Returns the last recorded MMR (number > 0) for a given queue display name,
--- or nil when none is stored yet.
-local function GetStoredMMR(displayName)
+-- The spec you're queued as in a battlefield queue slot. Blizzard only assigns
+-- one to queues that lock you to a spec (e.g. Shuffle), where you keep it even
+-- after switching specs. Every other queue takes the spec you have when you
+-- enter, so that's your current one.
+local function GetQueuedSpecID(slotIndex)
+    local specID
+    -- Slot 0 is the pop preview, never a real queue
+    if slotIndex and slotIndex > 0 and C_PvP and C_PvP.GetAssignedSpecForBattlefieldQueue then
+        specID = C_PvP.GetAssignedSpecForBattlefieldQueue(slotIndex)
+    end
+    if specID and specID > 0 then return specID end
+    return PVPHUB.Compat.GetCurrentSpecID()
+end
+
+-- Returns the last recorded MMR (number > 0) for a given queue display name
+-- and the spec you're queued as, or nil when none is stored yet.
+local function GetStoredMMR(displayName, specID)
     local bracketKey = DISPLAY_NAME_TO_BRACKET_KEY[displayName]
     if not bracketKey then return nil end
     if not PVPHUB_DB then return nil end
@@ -209,14 +223,12 @@ local function GetStoredMMR(displayName)
     local charData = PVPHUB_DB[charKey]
     if not charData then return nil end
 
-    -- Resolve current spec ID (deprecated-API safe, see modules/compat.lua)
-    local specID = PVPHUB.Compat.GetCurrentSpecID()
     local perSpec = PER_SPEC_BRACKETS[bracketKey]
 
     -- Primary: per-spec MMR stored by the MMR tracker (actual MMR, not CR)
     local lastKnown = charData.lastKnownMMR and charData.lastKnownMMR[bracketKey]
     if lastKnown then
-        -- Try current spec first
+        -- Try the queued spec first
         local entry = specID and lastKnown[specID]
         if entry and entry.mmr and entry.mmr > 0 then
             return entry.mmr
@@ -249,7 +261,7 @@ end
 -- Returns { pre, post, change } from the most recently recorded match in
 -- mmrHistory for this queue's bracket, or nil if there's no current-season
 -- match to show. Used by the "Detail" style's "MMR: X → Y (±N)" line.
-local function GetLastMMRChange(displayName)
+local function GetLastMMRChange(displayName, specID)
     local bracketKey = DISPLAY_NAME_TO_BRACKET_KEY[displayName]
     if not bracketKey then return nil end
     if not PVPHUB_DB then return nil end
@@ -266,8 +278,7 @@ local function GetLastMMRChange(displayName)
     local history = charData.mmrHistory[bracketKey]
     local entry = history[#history]
     if PER_SPEC_BRACKETS[bracketKey] then
-        -- Shuffle/Blitz: the current spec's last match
-        local specID = PVPHUB.Compat.GetCurrentSpecID()
+        -- Shuffle/Blitz: the queued spec's last match
         entry = nil
         for i = #history, 1, -1 do
             if specID and history[i].specID == specID then entry = history[i] break end
@@ -288,15 +299,15 @@ end
 -- before/after change ("MMR: 2672 → 2638 (-34)"), falling back to just the
 -- last known MMR ("MMR: 2672") when no match history exists yet. Returns nil
 -- when there's nothing to show (e.g. an unrated queue).
-local function BuildMMRLineText(displayName)
-    local change = GetLastMMRChange(displayName)
+local function BuildMMRLineText(displayName, specID)
+    local change = GetLastMMRChange(displayName, specID)
     if change and change.pre and change.post and change.pre > 0 and change.post > 0 then
         local delta      = change.change or (change.post - change.pre)
         local deltaColor = delta >= 0 and "|cff40ff40" or "|cffff4040"
         local sign        = delta >= 0 and "+" or ""
         return string.format("MMR: %d %s %d %s(%s%d)|r", change.pre, ARROW_MARKUP, change.post, deltaColor, sign, delta)
     end
-    local mmr = GetStoredMMR(displayName)
+    local mmr = GetStoredMMR(displayName, specID)
     if mmr then
         return "MMR: " .. mmr
     end
@@ -434,6 +445,10 @@ local LINE_GAP = 4    -- space between stacked lines
 local FADE_EDGE  = 64   -- width of each fading side of the Fade card
 local FADE_PAD_X = 24   -- row padding on Fade, keeps text off the faintest part
 
+-- Spec icon left of the bracket name
+local SPEC_ICON_SIZE = 14
+local SPEC_ICON_GAP  = 5
+
 local WHITE_TEX = "Interface\\Buttons\\WHITE8x8"
 
 local function GetRowPadX()
@@ -549,16 +564,35 @@ local function PaintGlow(glow, edge, wash)
     SetPartsShown(glow.fadeBot, fade)
 end
 
+-- Shows the icon of `specID` left of the row's bracket name, or no icon when
+-- there's none. Call before ApplyRowPadding, which makes room for it.
+local function SetRowSpecIcon(row, specID)
+    if row._specID ~= specID then
+        row._specID = specID
+        row._specTexture = specID and select(4, GetSpecializationInfoByID(specID)) or nil
+        row.specIcon:SetTexture(row._specTexture)
+    end
+    row.specIcon:SetShown(row._specTexture ~= nil)
+    row.nameIndent = row._specTexture and (SPEC_ICON_SIZE + SPEC_ICON_GAP) or 0
+end
+
 -- Anchors a row's first line (and divider) for the current style's side
--- padding.
+-- padding, and the spec icon in front of it. Only the first line moves over
+-- for the icon; the lines below start at the padding (hence -nameIndent).
 local function ApplyRowPadding(row)
     local padX = GetRowPadX()
-    if row._padX == padX then return end
-    row._padX = padX
+    local indent = row.nameIndent
+    local firstLine = (GetQueueTimerStyle() == "compact") and row.compactLine or row.nameLabel
+    if row._padX == padX and row._padIndent == indent and row._padLine == firstLine then return end
+    row._padX, row._padIndent, row._padLine = padX, indent, firstLine
     row.nameLabel:ClearAllPoints()
-    row.nameLabel:SetPoint("TOPLEFT", row, "TOPLEFT", padX, -PAD_Y)
+    row.nameLabel:SetPoint("TOPLEFT", row, "TOPLEFT", padX + indent, -PAD_Y)
     row.compactLine:ClearAllPoints()
-    row.compactLine:SetPoint("TOPLEFT", row, "TOPLEFT", padX, -PAD_Y)
+    row.compactLine:SetPoint("TOPLEFT", row, "TOPLEFT", padX + indent, -PAD_Y)
+    row.specIcon:ClearAllPoints()
+    row.specIcon:SetPoint("RIGHT", firstLine, "LEFT", -SPEC_ICON_GAP, 0)
+    row.mmrLine:ClearAllPoints()
+    row.mmrLine:SetPoint("TOPLEFT", row.nameLabel, "BOTTOMLEFT", -indent, -LINE_GAP)
     row.divider:ClearAllPoints()
     row.divider:SetPoint("BOTTOMLEFT",  row, "BOTTOMLEFT",   padX - 4, 0)
     row.divider:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -(padX - 4), 0)
@@ -666,9 +700,9 @@ local function ResizeToContent(f)
     for _, row in ipairs(f.slotRows or {}) do
         if row:IsShown() then
             if row.compactLine:IsShown() then
-                maxW = math.max(maxW, COMPACT_CARD_WIDTH, INSETS + Measure(row.compactLine))
+                maxW = math.max(maxW, COMPACT_CARD_WIDTH, INSETS + row.nameIndent + Measure(row.compactLine))
             else
-                maxW = math.max(maxW, INSETS + Measure(row.nameLabel))
+                maxW = math.max(maxW, INSETS + row.nameIndent + Measure(row.nameLabel))
                 maxW = math.max(maxW, INSETS + Measure(row.avgLabel, row.avgValue) + 5)
                 maxW = math.max(maxW, INSETS + Measure(row.inQLabel, row.inQValue) + 5)
                 if row.mmrLine:IsShown() then
@@ -818,6 +852,15 @@ function PVPHUB.QueueTimer:CreateFrame()
         nameLabel:SetWordWrap(false)
         nameLabel:SetNonSpaceWrap(false)
         row.nameLabel = nameLabel
+
+        -- Icon of the spec you're queued as, left of the name (anchored by
+        -- ApplyRowPadding)
+        local specIcon = row:CreateTexture(nil, "ARTWORK")
+        specIcon:SetSize(SPEC_ICON_SIZE, SPEC_ICON_SIZE)
+        specIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        specIcon:Hide()
+        row.specIcon = specIcon
+        row.nameIndent = 0
 
         -- "MMR: X → Y (±N)" line — only populated/shown by the "Detail"
         -- style; sits between the name and the avg-wait line when present.
@@ -1249,7 +1292,9 @@ function PVPHUB.QueueTimer:Update()
         row.noEstimate = nil   -- set below for a queue that's still waiting
         local inQSec = math.floor(slot.elapsed / 1000)
 
+        local specID = GetQueuedSpecID(slot.index)
         row.avgLabel:ClearAllPoints()
+        SetRowSpecIcon(row, specID)
         ApplyRowPadding(row)
 
         if style == "compact" then
@@ -1279,7 +1324,7 @@ function PVPHUB.QueueTimer:Update()
                 -- 0 means Blizzard has no average for this rating, not a short queue
                 row.noEstimate = estMs <= 0
                 local avgShort = estMs > 0 and FormatMinutesShort(math.floor(estMs / 1000)) or "|cffff4d4d–|r"
-                local mmr = GetStoredMMR(displayName)
+                local mmr = GetStoredMMR(displayName, specID)
                 local mmrPart = mmr and string.format(" |cffaaaaaa(%d)|r", mmr) or ""
                 row.compactLine:SetText(string.format("|cffffd100%s|r%s   Avg %s   Q %s", displayName, mmrPart, avgShort, FormatElapsedExact(inQSec)))
             end
@@ -1296,19 +1341,19 @@ function PVPHUB.QueueTimer:Update()
             -- delta line (or is hidden entirely when there's nothing to show).
             if style == "simple" then
                 row.nameLabel:SetText(displayName)
-                local mmrText = BuildMMRLineText(displayName)
+                local mmrText = BuildMMRLineText(displayName, specID)
                 if mmrText then
                     row.mmrLine:SetText(mmrText)
                     row.mmrLine:Show()
                     row.avgLabel:SetPoint("TOPLEFT", row.mmrLine, "BOTTOMLEFT", 0, -LINE_GAP)
                 else
                     row.mmrLine:Hide()
-                    row.avgLabel:SetPoint("TOPLEFT", row.nameLabel, "BOTTOMLEFT", 0, -LINE_GAP)
+                    row.avgLabel:SetPoint("TOPLEFT", row.nameLabel, "BOTTOMLEFT", -row.nameIndent, -LINE_GAP)
                 end
             else
                 row.mmrLine:Hide()
-                row.avgLabel:SetPoint("TOPLEFT", row.nameLabel, "BOTTOMLEFT", 0, -LINE_GAP)
-                local mmr = GetStoredMMR(displayName)
+                row.avgLabel:SetPoint("TOPLEFT", row.nameLabel, "BOTTOMLEFT", -row.nameIndent, -LINE_GAP)
+                local mmr = GetStoredMMR(displayName, specID)
                 local mmrSuffix = mmr and string.format("  |cffaaaaaa(%d MMR)|r", mmr) or ""
                 row.nameLabel:SetText(displayName .. mmrSuffix)
             end
@@ -1540,6 +1585,7 @@ function PVPHUB.QueueTimer:_ShowTestPreview()
     local row = self.frame.slotRows[1]
     if row then
         row.avgLabel:ClearAllPoints()
+        SetRowSpecIcon(row, PVPHUB.Compat.GetCurrentSpecID())
         ApplyRowPadding(row)
         local style = GetQueueTimerStyle()
         if style == "compact" then
@@ -1569,7 +1615,7 @@ function PVPHUB.QueueTimer:_ShowTestPreview()
                 row.inQValue:SetText(FormatDurationLong(inQSec))
             else
                 row.mmrLine:Hide()
-                row.avgLabel:SetPoint("TOPLEFT", row.nameLabel, "BOTTOMLEFT", 0, -LINE_GAP)
+                row.avgLabel:SetPoint("TOPLEFT", row.nameLabel, "BOTTOMLEFT", -row.nameIndent, -LINE_GAP)
                 row.nameLabel:SetText("2v2  |cffaaaaaa(1850 MMR)|r")
                 row.avgLabel:SetText("Avg Wait:")
                 row.avgValue:SetText("3 min")
@@ -1621,6 +1667,7 @@ function PVPHUB.QueueTimer:_ShowPlaceholder()
         row:SetPoint("TOPRIGHT", f.body, "TOPRIGHT", 0, 0)
         row.currentDisplayName = nil
         row.noEstimate = nil
+        SetRowSpecIcon(row, nil)
         ApplyRowPadding(row)
         row.mmrLine:Hide()
         row.nameLabel:Hide()
