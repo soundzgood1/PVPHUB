@@ -412,6 +412,7 @@ function PVPHUB:EnsureCompactModeDefaults()
     if cm.hideBackground == nil then cm.hideBackground = false end
     if cm.hideInPvP == nil then cm.hideInPvP = false end
     if cm.hideServerNames == nil then cm.hideServerNames = false end
+    if cm.locked == nil then cm.locked = false end   -- the overlay can't be dragged
     if cm.selectedFont == nil then cm.selectedFont = "Friz Quadrata TT" end
     if cm.backgroundColor == nil then cm.backgroundColor = {0.1, 0.1, 0.1, 0.8} end -- Default dark background
     if cm.showRatings == nil then
