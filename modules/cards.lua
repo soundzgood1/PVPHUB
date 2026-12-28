@@ -4,7 +4,8 @@
 -- the style of WoW's character select screen on the right (20%) to pick
 -- from. Switched with the List/Cards toggle
 -- in the window's toolbar and saved in PVPHUB_SETTINGS.mainWindow.characterView
--- ("list" or "cards").
+-- ("list" or "cards"). A square button in the toolbar hides the card list
+-- and gives the info panel the whole width (Cards.SetListShown).
 --
 -- The list's renderer (f:UpdateContent in core) does everything both views
 -- share (hidden characters, the No-Ratings filter, sorting, pinning, groups,
@@ -34,8 +35,9 @@ local GROUP_HEIGHT = 26     -- group bar in the list
 
 -- The toolbar in the title row (the tabs are a rail outside the window), for
 -- the list and the card view alike: List/Cards after the title; search,
--- Groups, "+" (new group), Columns (list only) and Sort before the close
--- button, each in a thin frame (UI.AddToolFrame)
+-- Groups, "+" (new group), Columns (list only), Sort and the card list's
+-- hide/show square (card view only) before the close button, each in a thin
+-- frame (UI.AddToolFrame)
 local TOOLBAR_Y, TOOLBAR_H = -14, 24   -- level with the title and close button
 local TOOLBAR_LEFT  = 152   -- the title and "by soundz vX" under it end before this
 local TOOLBAR_RIGHT = 52    -- the close button: 26 wide, 18 from the right edge
@@ -2280,6 +2282,49 @@ function Cards.UseListBar(f, on)
     end
 end
 
+-- --------------------------------------------------------------------------
+-- Hiding the card list
+-- --------------------------------------------------------------------------
+-- A square button in the toolbar, after Sort and right above the list
+-- (BuildToolbar, LayoutToolbar), hides the card list; the info panel then
+-- takes its place too, and its tiles, titles, graph and gear columns spread
+-- out over the whole width. Clicked again, the list is back in its usual
+-- place. Saved in PVPHUB_SETTINGS.mainWindow.cardListHidden (true = hidden).
+
+function Cards.ListShown()
+    local mw = PVPHUB_SETTINGS and PVPHUB_SETTINGS.mainWindow
+    return not (mw and mw.cardListHidden)
+end
+
+-- Saves the choice and lays the card view out again where it is (the window
+-- keeps its size), like a search does
+function Cards.SetListShown(on)
+    PVPHUB_SETTINGS.mainWindow = PVPHUB_SETTINGS.mainWindow or {}
+    PVPHUB_SETTINGS.mainWindow.cardListHidden = not on
+    local f = PVPHUB.window
+    if f and f.currentTab == "characters" and Cards.IsActive() and Cards.lastDisplayList then
+        local height = Cards.Render(f, Cards.lastDisplayList, Cards.lastSorted)
+        f.contentFrame:SetHeight(math.max(height, 100))
+    end
+end
+
+-- » pushes the list out to the right, « brings it back
+local function PaintListToggle(b)
+    b.icon:SetText(Cards.ListShown() and "»" or "«")
+end
+
+local function ListToggleTooltip(b)
+    GameTooltip:SetOwner(b, "ANCHOR_BOTTOM")
+    if Cards.ListShown() then
+        GameTooltip:SetText("Hide character list", 1, 1, 1)
+        GameTooltip:AddLine("Give the character's information the whole width.", 0.7, 0.7, 0.7, true)
+    else
+        GameTooltip:SetText("Show character list", 1, 1, 1)
+        GameTooltip:AddLine("Pick another character from the cards.", 0.7, 0.7, 0.7, true)
+    end
+    GameTooltip:Show()
+end
+
 local function GetDetail(f)
     if f.cardDetail then return f.cardDetail end
 
@@ -2949,18 +2994,29 @@ function Cards.SetGroupsEnabled(on)
 end
 
 -- Splits the area: the info panel on the left, the card list (the main
--- scroll frame, narrowed) on the right.
+-- scroll frame, narrowed) on the right; with the list hidden, the info
+-- panel alone.
 local function SetCardArea(f)
     local areaW = f:GetWidth() - AREA_LEFT - AREA_RIGHT
+    local listShown = Cards.ListShown()
     local listW = math.max(LIST_MIN_W, math.floor(areaW * LIST_SHARE))
-    local detailW = areaW - listW - COLUMN_GAP
-    local listX = AREA_LEFT + detailW + COLUMN_GAP
+    local detailW = listShown and (areaW - listW - COLUMN_GAP) or areaW
+    local listX = AREA_LEFT + areaW - listW
 
     -- The list starts level with the info panel: New Group, the Groups
     -- switch and the search box are in the toolbar row above (LayoutToolbar)
     f.scrollFrame:ClearAllPoints()
     f.scrollFrame:SetPoint("TOPLEFT", f, "TOPLEFT", listX, AREA_TOP)
     f.scrollFrame:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -AREA_RIGHT, AREA_BOTTOM)
+    -- A hidden list takes its slim scroll bar along. SwitchTab shows the
+    -- scroll frame before the render; the hook keeps it hidden meanwhile.
+    if not f.scrollFrame._pvphubCardListHooked then
+        f.scrollFrame._pvphubCardListHooked = true
+        f.scrollFrame:HookScript("OnShow", function(self)
+            if Cards.IsActive() and not Cards.ListShown() then self:Hide() end
+        end)
+    end
+    f.scrollFrame:SetShown(listShown)
 
     local panel = GetDetail(f)
     panel:ClearAllPoints()
@@ -3047,6 +3103,11 @@ function Cards.SetSearch(text)
     local f = PVPHUB.window
     if not (f and f.currentTab == "characters") then return end
     if Cards.IsActive() and Cards.lastDisplayList then
+        -- The matches are cards, so a hidden card list comes back (and
+        -- stays, as if its button had been clicked)
+        if text ~= "" and not Cards.ListShown() then
+            PVPHUB_SETTINGS.mainWindow.cardListHidden = false
+        end
         local height = Cards.Render(f, Cards.lastDisplayList, Cards.lastSorted)
         f.contentFrame:SetHeight(math.max(height, 100))
         f.scrollFrame:SetVerticalScroll(0)
@@ -3200,6 +3261,8 @@ function Cards.Hide(f)
         f.scrollFrame:ClearAllPoints()
         f.scrollFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 20, LIST_TOP)
         f.scrollFrame:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -AREA_RIGHT, AREA_BOTTOM)
+        -- The card view hides it along with a hidden card list
+        if f.currentTab == "characters" then f.scrollFrame:Show() end
         Cards.UseListBar(f, false)
     end
     if f.viewToggle then Cards.PaintToggle(f.viewToggle) end
@@ -3329,8 +3392,9 @@ end
 -- In the title row: List/Cards after the title (its NEW tag under it),
 -- then the greeting when there's room; search, Groups, "+" (core's
 -- f.manageGroupsBtn, while groups are on), Columns (list only, core's
--- PVPHUBColumnDropdown) and Sort (PVPHUBSortDropdown) before the close
--- button, each in a thin frame. What's left goes to the search first (it
+-- PVPHUBColumnDropdown), Sort (PVPHUBSortDropdown) and the square that
+-- hides the card list (card view only) before the close button, each in a
+-- thin frame. What's left goes to the search first (it
 -- hides below SEARCH_MIN_W), then the greeting. The list view is at least
 -- 820 wide for this (core), the card view 760.
 
@@ -3375,6 +3439,26 @@ function BuildToolbar(f, bar)
     PVPHUB.UI.AddToolFrame(g, nil, cb)
     g.switch = cb
     tb.groups = g
+
+    -- Card view only: hides or shows the card list (Cards.SetListShown).
+    -- A square like "+", after Sort, right above the list.
+    local lt = CreateFrame("Button", nil, tb, "UIPanelButtonTemplate")
+    lt:SetSize(TOOLBAR_H, TOOLBAR_H)
+    lt:SetText("")
+    PVPHUB.UI.SkinToolButton(lt)
+    lt.icon = NewText(lt, 14)
+    lt.icon:SetPoint("CENTER", 0, 1)
+    lt.icon:SetJustifyH("CENTER")
+    lt.icon:SetTextColor(1, 1, 1, 1)
+    lt:SetScript("OnClick", function(self)
+        Cards.SetListShown(not Cards.ListShown())
+        -- It stays under the cursor: the tooltip names the next click
+        if GameTooltip:IsOwned(self) then ListToggleTooltip(self) end
+    end)
+    lt:SetScript("OnEnter", ListToggleTooltip)
+    lt:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    PaintListToggle(lt)
+    tb.listToggle = lt
 end
 
 -- Puts a dropdown's box (22 in from the frame's left, 2 from its right, 5
@@ -3403,6 +3487,14 @@ function Cards.LayoutToolbar(f)
 
     -- From the close button leftwards
     local right = TOOLBAR_RIGHT
+    -- The card list's hide/show square, card view only
+    if tb.listToggle then tb.listToggle:SetShown(cards) end
+    if cards and tb.listToggle then
+        tb.listToggle:ClearAllPoints()
+        tb.listToggle:SetPoint("TOPRIGHT", f, "TOPRIGHT", -right, TOOLBAR_Y)
+        PaintListToggle(tb.listToggle)
+        right = right + TOOLBAR_H + TOOL_GAP
+    end
     local sort = _G.PVPHUBSortDropdown
     if sort then
         PVPHUB.UI.SkinToolDropdown(sort)
