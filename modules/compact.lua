@@ -2538,31 +2538,53 @@ end
 -- sections: "Show" (switched on) and "Not shown", each best rating first.
 -- A character with a rated spec has a row per rated spec (pinned specs, see
 -- PromoteToMultiSpecIfNeeded); one without has a single row that follows
--- its current spec. A character's rows stay together: the first has its
--- name, the ones under it only their spec. All five brackets are columns;
--- 2v2, 3v3 and RBG belong to the character, so the rows under the first
--- show "^" for them, as on the overlay. Rows are pooled.
+-- its current spec. A character's rows stay together on one card in its
+-- class color: the first has its name, the ones under it only their spec.
+-- All five brackets are columns; 2v2, 3v3 and RBG belong to the character,
+-- so the rows under the first show "^" for them, as on the overlay. Rows
+-- and cards are pooled.
 
 local LIST_ROW_H, LIST_SUB_H, LIST_SECTION_H = 38, 28, 30
 local LIST_COL_W, LIST_SWITCH_W = 44, 46
+-- Between two characters' cards; a card's corners; the room under the last
+-- of several specs on a card
+local LIST_CARD_GAP, LIST_CARD_CORNER, LIST_CARD_PAD = 8, 8, 4
 
 -- The center of a bracket's column, from the row's right edge
 local function ListColumnX(i)
     return -(LIST_SWITCH_W + (#COMPACT_BRACKET_ORDER - i) * LIST_COL_W + LIST_COL_W / 2)
 end
 
+-- The card behind a character's rows: a rounded panel with an outline and a
+-- solid bar on the left, all in the class color. The outline is what keeps
+-- neighbors of the same class apart.
+local function CharacterCard(parent)
+    local card = CreateFrame("Frame", nil, parent)
+    card:SetFrameLevel(parent:GetFrameLevel() + 1)
+    card.fill = PVPHUB.UI.CreatePanel(card, "fill", "BACKGROUND", 0, LIST_CARD_CORNER)
+    card.ring = PVPHUB.UI.CreatePanel(card, "ring", "BORDER", 0, LIST_CARD_CORNER)
+    card.bar = card:CreateTexture(nil, "ARTWORK")
+    card.bar:SetWidth(3)
+    card.bar:SetPoint("TOPLEFT", card, "TOPLEFT", 3, -8)
+    card.bar:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 3, 8)
+    return card
+end
+
+local function PaintCharacterCard(card, class, on)
+    local c = RAID_CLASS_COLORS[class or ""] or { r = 0.6, g = 0.6, b = 0.6 }
+    card.fill:SetVertexColor(c.r, c.g, c.b, on and 0.18 or 0.08)
+    card.ring:SetVertexColor(c.r, c.g, c.b, on and 0.55 or 0.25)
+    card.bar:SetColorTexture(c.r, c.g, c.b, on and 1 or 0.5)
+end
+
 local function CharacterRow(parent)
     local r = CreateFrame("Button", nil, parent)
-    -- The class color, fading out to the right
-    r.tint = r:CreateTexture(nil, "BACKGROUND")
-    r.tint:SetAllPoints()
-    r.tint:SetColorTexture(1, 1, 1, 1)
-    r.hl = r:CreateTexture(nil, "HIGHLIGHT")
-    r.hl:SetAllPoints()
-    r.hl:SetColorTexture(1, 1, 1, 0.04)
+    r:SetFrameLevel(parent:GetFrameLevel() + 2)   -- above the cards
+    r.hl = PVPHUB.UI.CreatePanel(r, "fill", "HIGHLIGHT", 0, LIST_CARD_CORNER)
+    r.hl:SetVertexColor(1, 1, 1, 0.05)
     r.icon = r:CreateTexture(nil, "ARTWORK")
     r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    r.icon:SetPoint("CENTER", r, "LEFT", 21, 0)
+    r.icon:SetPoint("CENTER", r, "LEFT", 23, 0)
     r.name = SettingsText(r, 13)
     r.sub = SettingsText(r, 11, { 0.76, 0.75, 0.81 })
     r.cells = {}
@@ -2574,18 +2596,13 @@ local function CharacterRow(parent)
     r.switch = SettingsSwitch(r, function(on)
         if r.onToggle then r.onToggle(on) end
     end)
-    r.switch:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+    r.switch:SetPoint("RIGHT", r, "RIGHT", -8, 0)
     r:SetScript("OnClick", function(self) self.switch:Click() end)
     return r
 end
 
 -- row: { charKey, data, specID, name, realm, on, isSub, online }
 local function PaintCharacterRow(r, row, width)
-    local color = RAID_CLASS_COLORS[row.data.class or ""] or { r = 0.6, g = 0.6, b = 0.6 }
-    local strength = row.on and 0.38 or 0.2
-    r.tint:SetGradient("HORIZONTAL", CreateColor(color.r, color.g, color.b, strength),
-        CreateColor(color.r, color.g, color.b, 0))
-
     local info = row.specID and GetCachedSpecInfo(row.specID)
     local specName = info and info.name or "Spec"
     r.icon:SetShown(info ~= nil)
@@ -2775,7 +2792,7 @@ local function BuildCharactersPage(f, page, width)
     local shownSection, otherSection = Section("Show"), Section("Not shown")
     local empty = SettingsText(list, 12, SET_MUTED)
 
-    local rows = {}
+    local rows, cards = {}, {}
 
     function page.Refresh()
         MigratePinnedSpecsSchema()
@@ -2805,25 +2822,43 @@ local function BuildCharactersPage(f, page, width)
             end
         end
 
-        local n, y = 0, 0
+        local n, numCards, y = 0, 0, 0
         local function PlaceSection(section, sectionRows)
             section:ClearAllPoints()
             section:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -y)
             section.count:SetText(#sectionRows)
             y = y + LIST_SECTION_H
             SortListRows(sectionRows)
+            local card, cardTop
             for i, row in ipairs(sectionRows) do
                 n = n + 1
                 local r = rows[n] or CharacterRow(list)
                 rows[n] = r
-                -- A gap between characters, none between one's specs
-                if i > 1 and not row.isSub then y = y + 2 end
+                if not row.isSub then
+                    if i > 1 then y = y + LIST_CARD_GAP end
+                    numCards = numCards + 1
+                    card = cards[numCards] or CharacterCard(list)
+                    cards[numCards] = card
+                    cardTop = y
+                    card:ClearAllPoints()
+                    card:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -y)
+                    PaintCharacterCard(card, row.data.class, row.on)
+                    card:Show()
+                end
+                local following = sectionRows[i + 1]
+                local isLast = not (following and following.isSub)
                 local height = row.isSub and LIST_SUB_H or LIST_ROW_H
                 r:ClearAllPoints()
                 r:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -y)
                 r:SetSize(listW, height)
                 y = y + height
+                -- The hover light rounds only the corners it has on the card
+                r.hl:SetFlat({ TOP = row.isSub, BOTTOM = not isLast or row.isSub })
                 PaintCharacterRow(r, row, listW)
+                if isLast then
+                    if row.isSub then y = y + LIST_CARD_PAD end
+                    card:SetSize(listW, y - cardTop)
+                end
                 r.onToggle = function(on)
                     row.toggle(on)
                     page.Refresh()
@@ -2857,6 +2892,7 @@ local function BuildCharactersPage(f, page, width)
             rows[i]:Hide()
             rows[i].onToggle = nil
         end
+        for i = numCards + 1, #cards do cards[i]:Hide() end
         list:SetHeight(math.max(y, 1))
         hideRow.switch:SetChecked(cm.hideNoRating or false)
     end
