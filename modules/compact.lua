@@ -537,6 +537,44 @@ local function PlaceToolbar()
     end
 end
 
+-- The toolbar's padlock, drawn from plain lines to match the thin close
+-- button: closed in the theme's color while the overlay is locked, open and
+-- grey while it can be dragged
+local function CreateLockIcon(btn)
+    local function Part(w, h)
+        local t = btn:CreateTexture(nil, "ARTWORK")
+        t:SetTexture("Interface\\Buttons\\WHITE8x8")
+        t:SetSize(w, h)
+        return t
+    end
+    local body, top, left, right = Part(10, 7), Part(6, 1.5), Part(1.5, 5), Part(1.5, 5)
+    body:SetPoint("BOTTOM", btn, "BOTTOM", 0, 1)
+    left:SetPoint("TOPLEFT", top, "TOPLEFT")
+    right:SetPoint("TOPRIGHT", top, "TOPRIGHT")
+    btn.parts = { body, top, left, right }
+
+    function btn.Paint()
+        local locked = PVPHUB_SETTINGS.compactMode.locked
+        -- Open: the shackle is raised and its right end hangs free
+        top:ClearAllPoints()
+        top:SetPoint("BOTTOM", body, "TOP", 0, locked and 2.5 or 3.5)
+        right:SetHeight(locked and 5 or 2.5)
+        local c = locked and PVPHUB.UI.ThemeColor() or { 0.62, 0.62, 0.68 }
+        for _, t in ipairs(btn.parts) do
+            t:SetVertexColor(c[1], c[2], c[3], btn:IsMouseOver() and 1 or 0.85)
+        end
+    end
+end
+
+-- Locks the overlay in place (its drag scripts check it) or frees it again;
+-- the toolbar's padlock and the switch in the settings both follow
+local function SetCompactLocked(on)
+    PVPHUB_SETTINGS.compactMode.locked = on
+    local cw, settings = PVPHUB.compactWindow, PVPHUB.compactSettingsWindow
+    if cw and cw.lockBtn then cw.lockBtn.Paint() end
+    if settings and settings.lockCheckbox then settings.lockCheckbox:SetChecked(on) end
+end
+
 -- On the overlay, a pill shows the rating tooltip (with the ranks) and
 -- moves the window when dragged, like the rest of the overlay
 local function HookOverlayPill(p)
@@ -707,7 +745,7 @@ function PVPHUB:CreateCompactWindow()
         -- inactivity, so on stream only the overlay itself shows.
         local toolbar = CreateFrame("Frame", nil, PVPHUB.compactWindow)
         toolbar:SetPoint("TOPLEFT", PVPHUB.compactWindow, "BOTTOMLEFT", 0, -TOOLBAR_GAP)
-        toolbar:SetSize(250, 22)
+        toolbar:SetSize(268, 22)
         toolbar:SetFrameLevel(PVPHUB.compactWindow:GetFrameLevel() + 1)
         toolbar.bg = PVPHUB.UI.CreatePill(toolbar, "BACKGROUND")
         toolbar.bg:SetVertexColor(0.05, 0.055, 0.08, 0.92)
@@ -871,6 +909,7 @@ function PVPHUB:CreateCompactWindow()
         -- at every edge (PlaceToolbar)
         local toolbarFollow = CreateFrame("Frame", nil, PVPHUB.compactWindow)
         PVPHUB.compactWindow:SetScript("OnDragStart", function(self)
+            if PVPHUB_SETTINGS.compactMode.locked then return end
             self:StartMoving()
             toolbarFollow:SetScript("OnUpdate", PlaceToolbar)
         end)
@@ -931,6 +970,33 @@ function PVPHUB:CreateCompactWindow()
         end)
         PVPHUB.compactWindow.settingsBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
         
+        -- Lock button (left of the settings button)
+        local lockBtn = CreateFrame("Button", nil, toolbar)
+        lockBtn:SetSize(14, 14)
+        lockBtn:SetPoint("RIGHT", PVPHUB.compactWindow.settingsBtn, "LEFT", -4, 0)
+        CreateLockIcon(lockBtn)
+        local function ShowLockTooltip(self)
+            local locked = PVPHUB_SETTINGS.compactMode.locked
+            GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+            GameTooltip:SetText(locked and "Position locked" or "Lock position", 1, 1, 1)
+            GameTooltip:AddLine(locked and "Click to unlock, so the window can be dragged again"
+                or "Click to lock, so the window can't be dragged by accident", 0.7, 0.7, 0.7, true)
+            GameTooltip:Show()
+        end
+        lockBtn:SetScript("OnClick", function(self)
+            SetCompactLocked(not PVPHUB_SETTINGS.compactMode.locked)
+            ShowLockTooltip(self)
+        end)
+        lockBtn:SetScript("OnEnter", function(self)
+            self.Paint()
+            ShowLockTooltip(self)
+        end)
+        lockBtn:SetScript("OnLeave", function(self)
+            GameTooltip:Hide()
+            self.Paint()
+        end)
+        PVPHUB.compactWindow.lockBtn = lockBtn
+
         -- Scale slider for compact window (positioned inside bottom toolbar)
         -- Clamp the saved scale to the valid slider range [1.0, 2.0] so that
         -- values from older addon versions (e.g. 0.75) don't produce a wrong
@@ -940,7 +1006,7 @@ function PVPHUB:CreateCompactWindow()
         
         -- Create scale slider (positioned in bottom toolbar, right side with more spacing from buttons)
         local scaleSlider = CreateFrame("Slider", nil, toolbar, "MinimalSliderTemplate")
-        scaleSlider:SetPoint("RIGHT", toolbar, "RIGHT", -44, 0)
+        scaleSlider:SetPoint("RIGHT", toolbar, "RIGHT", -62, 0)
         scaleSlider:SetSize(60, 10)
         scaleSlider:SetMinMaxValues(1.0, 2.0)
         scaleSlider:SetValue(PVPHUB.compactWindow.currentScale)
@@ -1554,6 +1620,9 @@ local function UpdateCompactWindowImpl()
 
     -- The width follows the content, set once the rows are filled
     -- (CompactLayout)
+
+    -- The padlock follows the theme and the saved setting
+    if PVPHUB.compactWindow.lockBtn then PVPHUB.compactWindow.lockBtn.Paint() end
 
     -- Keep the sort cycle button label in sync
     if PVPHUB.compactWindow.sortBtnText and PVPHUB.compactWindow.GetSortLabel then
@@ -2922,12 +2991,18 @@ local function BuildBehaviorPage(f, page, width)
     end)
     namesRow:SetPoint("TOPLEFT", pvpRow, "BOTTOMLEFT", 0, 0)
 
+    local lockRow = OptionRow(page, width, "Lock position",
+        "The overlay can't be dragged, so it stays where you put it.", SetCompactLocked)
+    lockRow:SetPoint("TOPLEFT", namesRow, "BOTTOMLEFT", 0, 0)
+
+    f.lockCheckbox = lockRow.switch
     f.hideInPvPCheckbox = pvpRow.switch
     f.hideServerNamesCheckbox = namesRow.switch
 
     function page.Refresh()
         pvpRow.switch:SetChecked(cm.hideInPvP or false)
         namesRow.switch:SetChecked(cm.hideServerNames or false)
+        lockRow.switch:SetChecked(cm.locked or false)
     end
 end
 
