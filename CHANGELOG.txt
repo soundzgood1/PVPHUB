@@ -1,3 +1,6 @@
+## v7.2.2 - Solo Ranks Icon Fix
+- Fixed: Streamer Mode: in the Solo Ranks skin, the spec icons showed bits of their square border as straight lines at the edges. They are clean circles now
+
 ## v7.2.1 - Solo Ranks & Character List
 - NEW: Streamer Mode: with the Solo Ranks skin you can choose which rank and rating it shows: Best, Shuffle or Blitz (settings > Appearance). Best takes the better ladder rank, or the higher rating when a spec has no rank
 - NEW: Queue timer: the icon of the spec you're queued as is shown left of the bracket name. If you switch specs while in a Shuffle queue, it keeps showing the spec you queued with, and the MMR next to it is that spec's too. Turn it off with "Show Spec Icon" (Settings > Queue Timer)
