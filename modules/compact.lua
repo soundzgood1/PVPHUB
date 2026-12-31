@@ -31,6 +31,13 @@ local function compactHasAnyRating(data)
     return tableMax(data.ratingShuffle) > 0 or tableMax(data.ratingBlitz) > 0
 end
 
+-- Ratings can sit under spec 0 ("no spec"): old versions saved them when the
+-- game didn't report the spec yet. They belong to no spec, so Streamer Mode
+-- skips them; in the settings they were rows named "Spec" with a "?" icon.
+local function IsRealSpec(specID)
+    return type(specID) == "number" and specID > 0
+end
+
 -- Returns how many distinct specs a character has ever earned a rating>0 in,
 -- across Shuffle and Blitz. This decides whether the character is shown as a
 -- single combined row that just follows the currently-active spec (zero rated
@@ -44,7 +51,7 @@ local function GetDistinctRatedSpecCount(data)
         local bracketData = data[bracketKey]
         if type(bracketData) == "table" then
             for specID, rating in pairs(bracketData) do
-                if rating and rating > 0 and not seen[specID] then
+                if IsRealSpec(specID) and rating and rating > 0 and not seen[specID] then
                     seen[specID] = true
                     count = count + 1
                 end
@@ -59,7 +66,7 @@ end
 -- "known" and safe to pin, as opposed to a phantom 0 left behind by a respec
 -- pre-initializing a bracket slot the character never actually queued.
 local function CharacterHasRatingForSpec(data, specID)
-    if not specID then return false end
+    if not IsRealSpec(specID) then return false end
     for _, bracketKey in ipairs({"ratingShuffle", "ratingBlitz"}) do
         local bracketData = data[bracketKey]
         local rating = type(bracketData) == "table" and bracketData[specID]
@@ -80,7 +87,7 @@ local function GetBestRatedSpec(data)
         local bracketData = data[bracketKey]
         if type(bracketData) == "table" then
             for specID, rating in pairs(bracketData) do
-                if rating and rating > bestRating then
+                if IsRealSpec(specID) and rating and rating > bestRating then
                     bestRating = rating
                     bestSpecID = specID
                 end
@@ -2691,7 +2698,7 @@ local function CharacterListRows(key, data)
         local bracketData = data[bracketKey]
         if type(bracketData) == "table" then
             for specID, rating in pairs(bracketData) do
-                if rating and rating > 0 and not seen[specID] then
+                if IsRealSpec(specID) and rating and rating > 0 and not seen[specID] then
                     seen[specID] = true
                     Add(specID, pins and pins[specID] and true or false, function(on)
                         cm.pinnedSpecs[key] = cm.pinnedSpecs[key] or {}
