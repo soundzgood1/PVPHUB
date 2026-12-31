@@ -374,6 +374,9 @@ local function CreateSpecPill(parent)
     p.icon = p:CreateTexture(nil, "ARTWORK")
     p.icon:SetSize(SPEC_PILL_ICON, SPEC_PILL_ICON)
     p.icon:SetPoint("LEFT", p, "LEFT", 6, 0)
+    -- Crops the icon art's own square border, which showed as short straight
+    -- lines where the round mask touches the icon's edges
+    p.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     local mask = p:CreateMaskTexture()
     mask:SetTexture(PORTRAIT_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
     mask:SetAllPoints(p.icon)
