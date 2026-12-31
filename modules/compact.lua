@@ -405,9 +405,6 @@ local function PaintSpecPill(p, item)
     p.icon:SetTexture(info and info.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
     StyleCompactText(p.text, 14)
     local rank = PVPHUB.GetLadderRank and PVPHUB.GetLadderRank(item.charKey, item.bracketKey, item.specID)
-    -- Cleared first: setting the text it already has redraws nothing, and a
-    -- pill could stay blank after login until its text changed
-    p.text:SetText("")
     p.text:SetText(rank and string.format("#%s - %d", BreakUpLargeNumbers(rank), item.rating) or tostring(item.rating))
     p.text:SetTextColor(r, g, b)
     p.charKey, p.bracketKey, p.data = item.charKey, item.bracketKey, item.data
@@ -1156,16 +1153,6 @@ function PVPHUB:CreateCompactWindow()
 
         -- The toolbar's place once the window's position is known
         PVPHUB.compactWindow:HookScript("OnShow", function() C_Timer.After(0, PlaceToolbar) end)
-
-        -- Draw again once the login has settled: a Solo Ranks pill could come
-        -- up without its text (see PaintSpecPill), and unchanged data
-        -- doesn't cause an update
-        for _, delay in ipairs({ 2, 10 }) do
-            C_Timer.After(delay, function()
-                local cw = PVPHUB.compactWindow
-                if cw and cw:IsShown() then PVPHUB:UpdateCompactWindow() end
-            end)
-        end
     end
     
     PVPHUB:UpdateCompactWindow()
