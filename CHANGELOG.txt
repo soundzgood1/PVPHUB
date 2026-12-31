@@ -1,5 +1,7 @@
 ## v7.2.2 - Solo Ranks Icon Fix
 - Fixed: Streamer Mode: in the Solo Ranks skin, the spec icons showed bits of their square border as straight lines at the edges. They are clean circles now
+- Fixed: Streamer Mode: in the Solo Ranks skin, a spec could show only its icon, without rank and rating, after logging in
+- Fixed: Streamer Mode: the character list no longer shows rows named "Spec" with a question mark. They were old ratings saved without a spec
 
 ## v7.2.1 - Solo Ranks & Character List
 - NEW: Streamer Mode: with the Solo Ranks skin you can choose which rank and rating it shows: Best, Shuffle or Blitz (settings > Appearance). Best takes the better ladder rank, or the higher rating when a spec has no rank
