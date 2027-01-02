@@ -1,8 +1,6 @@
-## v7.2.3 - Streamer Mode Rating Colors
+## v7.2.2 - Streamer Mode Rating Colors
 - NEW: Streamer Mode: choose your own color for each rating range (below 1800, 1800+, 1950+, 2100+, 2300+) in settings > Appearance. "Classic" brings back the green, blue, purple and orange colors, "White" resets them
 - Changed: Streamer Mode: ratings and the Solo Ranks outlines are white by default now, whatever the rating. The rest of PVPHUB keeps its rating colors
-
-## v7.2.2 - Solo Ranks Icon Fix
 - Fixed: Streamer Mode: in the Solo Ranks skin, the spec icons showed bits of their square border as straight lines at the edges. They are clean circles now
 
 ## v7.2.1 - Solo Ranks & Character List
