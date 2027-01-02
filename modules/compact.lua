@@ -7,7 +7,6 @@ local PVPHUB_CONSTANTS              = PVPHUB._PVPHUB_CONSTANTS
 local IsInActivePvP                 = PVPHUB._IsInActivePvP
 local GetCurrentTheme               = PVPHUB._GetCurrentTheme
 local IsCharacterHidden             = PVPHUB._IsCharacterHidden
-local GetRatingColor                = PVPHUB._GetRatingColor
 local GetShuffleDisplayInfo         = PVPHUB._GetShuffleDisplayInfo
 local ApplyModernScrollbarStyling   = PVPHUB._ApplyModernScrollbarStyling
 local ApplyModernDropdownStyling    = PVPHUB._ApplyModernDropdownStyling
@@ -272,6 +271,39 @@ local function StyleCompactText(fs, size)
     fs:SetShadowColor(0, 0, 0, bare and 1 or 0.7)
 end
 
+-- Streamer Mode has its own rating colors, apart from the rest of the addon:
+-- white for every rating until the user picks a color for a range in its
+-- settings (compactMode.ratingColors, by the range's lowest rating).
+-- classic: the colors the rest of the addon uses (GetRatingColor in core).
+local RATING_TIERS = {
+    { min = 0,    label = "< 1800", classic = { 1, 1, 1 } },
+    { min = 1800, label = "1800+",  classic = { 0, 1, 0 } },
+    { min = 1950, label = "1950+",  classic = { 0, 0x70 / 255, 0xdd / 255 } },
+    { min = 2100, label = "2100+",  classic = { 0xa3 / 255, 0x35 / 255, 0xee / 255 } },
+    { min = 2300, label = "2300+",  classic = { 1, 0x80 / 255, 0 } },
+}
+
+local function TierRGB(tier)
+    local colors = PVPHUB_SETTINGS.compactMode.ratingColors
+    local c = colors and colors[tier.min]
+    if not c then return 1, 1, 1 end
+    return c[1], c[2], c[3]
+end
+
+local function RatingRGB(rating)
+    for i = #RATING_TIERS, 2, -1 do
+        if rating >= RATING_TIERS[i].min then return TierRGB(RATING_TIERS[i]) end
+    end
+    return TierRGB(RATING_TIERS[1])
+end
+
+-- A rating above 0 as colored text
+local function ColoredRating(rating)
+    local r, g, b = RatingRGB(rating)
+    return string.format("|cff%02x%02x%02x%d|r", math.floor(r * 255 + 0.5),
+        math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5), rating)
+end
+
 -- --------------------------------------------------------------------------
 -- Solo Ranks skin (key "minimal")
 -- --------------------------------------------------------------------------
@@ -282,12 +314,6 @@ end
 -- under Skin (SOLO_BRACKETS).
 local SPEC_PILL_H, SPEC_PILL_GAP, SPEC_PILL_ICON = 34, 6, 24
 local PORTRAIT_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
-
-local function RatingRGB(rating)
-    local r, g, b = GetRatingColor(rating):match("|c%x%x(%x%x)(%x%x)(%x%x)")
-    if not r then return 1, 1, 1 end
-    return tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255
-end
 
 -- The bracket a pill shows (compactMode.soloRanksBracket)
 local SOLO_BRACKETS = {
@@ -1408,7 +1434,7 @@ local function ConfigureCompactRow(row, charKey, data, yOffset, pinnedSpecID, is
             if showAsDitto then
                 display = "|cff666666^|r"
             else
-                display = GetRatingColor(currentRating) .. (currentRating > 0 and currentRating or "-") .. "|r"
+                display = currentRating > 0 and ColoredRating(currentRating) or "|cffffffff-|r"
                 -- Recent change after a match, shown as a pill: "1843 (+18)"
                 delta, changeAge, changeAt = PVPHUB.GetRecentRatingChange(charKey, bracket.key, shownSpecID)
             end
@@ -2021,7 +2047,7 @@ end
 -- Characters, Brackets, Behavior) and the chosen page beside it. The last
 -- page opened is remembered (PVPHUB_SETTINGS.compactSettingsPage).
 
-local SET_W, SET_H   = 720, 480
+local SET_W, SET_H   = 720, 510
 local SET_HEADER_H   = 52
 local SET_SIDEBAR_W  = 164
 local SET_PAD        = 20
@@ -2107,7 +2133,7 @@ local function BestRating(data)
 end
 
 local function RatingText(rating)
-    if rating and rating > 0 then return GetRatingColor(rating) .. rating .. "|r" end
+    if rating and rating > 0 then return ColoredRating(rating) end
     return "|cff555555-|r"
 end
 
@@ -2370,6 +2396,132 @@ local function PaintPreview(p)
     end
 end
 
+-- Opens the game's color picker on color c ({ r, g, b }); apply(r, g, b, a)
+-- runs on every change, and with the old color on Cancel. alpha adds the
+-- opacity slider; nil leaves it out.
+--
+-- On a (nearly) black color the picker's wheel does nothing visible: its
+-- brightness is at the bottom, so every hue stays black. For those it opens
+-- at medium brightness; the saved color stays until another one is picked,
+-- and comes back on Cancel.
+local PICKER_DARK, PICKER_START = 0.25, 0.5
+
+local function PickColor(c, alpha, apply)
+    local start, picked = { c[1], c[2], c[3] }, true
+    local value = math.max(c[1], c[2], c[3])
+    if value < PICKER_DARK then
+        picked = false
+        for i = 1, 3 do
+            start[i] = value > 0 and c[i] / value * PICKER_START or PICKER_START
+        end
+    end
+    local function FromPicker()
+        local r, g, b = ColorPickerFrame:GetColorRGB()
+        if math.max(math.abs(r - start[1]), math.abs(g - start[2]), math.abs(b - start[3])) > 0.01 then
+            picked = true
+        end
+        if not picked then r, g, b = c[1], c[2], c[3] end
+        apply(r, g, b, alpha and ColorPickerFrame:GetColorAlpha())
+    end
+    ColorPickerFrame:SetupColorPickerAndShow({
+        swatchFunc = FromPicker,
+        opacityFunc = alpha and FromPicker or nil,
+        cancelFunc = function() apply(c[1], c[2], c[3], alpha) end,
+        hasOpacity = alpha ~= nil, opacity = alpha,
+        r = start[1], g = start[2], b = start[3],
+    })
+end
+
+-- A small rounded square showing a color; click to change it
+local function CreateSwatch(parent, size)
+    local swatch = CreateFrame("Button", nil, parent)
+    swatch:SetSize(size, size)
+    swatch.fill = PVPHUB.UI.CreatePanel(swatch, "fill", "ARTWORK", 0, 6)
+    swatch.ring = PVPHUB.UI.CreatePanel(swatch, "ring", "OVERLAY", 0, 6)
+    swatch.ring:SetVertexColor(1, 1, 1, 0.35)
+    return swatch
+end
+
+-- Repaints the overlay after a rating color changed. Dragging in the color
+-- picker changes it every frame, so it's done at most every 0.05 seconds.
+local overlayRepaintQueued = false
+local function QueueOverlayRepaint()
+    if overlayRepaintQueued then return end
+    overlayRepaintQueued = true
+    C_Timer.After(0.05, function()
+        overlayRepaintQueued = false
+        if PVPHUB.compactWindow and PVPHUB.compactWindow:IsShown() then
+            PVPHUB:UpdateCompactWindow()
+        end
+    end)
+end
+
+-- "Rating colors": a swatch per rating range, and two buttons that set all
+-- of them at once. row.Paint() shows the saved colors.
+local function CreateRatingColorRow(parent, width, onChange)
+    local cm = PVPHUB_SETTINGS.compactMode
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetSize(width, 26)
+    local function Changed()
+        QueueOverlayRepaint()
+        onChange()
+    end
+
+    local swatches = {}
+    for i, tier in ipairs(RATING_TIERS) do
+        local swatch = CreateSwatch(row, 24)
+        swatch:SetPoint("LEFT", row, "LEFT", (i - 1) * 76, 0)
+        local label = SettingsText(row, 12)
+        label:SetPoint("LEFT", swatch, "RIGHT", 6, 0)
+        label:SetText(tier.label)
+        swatch:SetHitRectInsets(0, -46, 0, 0)   -- the label opens it too
+        swatch:SetScript("OnClick", function()
+            PickColor({ TierRGB(tier) }, nil, function(r, g, b)
+                cm.ratingColors = cm.ratingColors or {}
+                cm.ratingColors[tier.min] = { r, g, b }
+                Changed()
+            end)
+        end)
+        swatches[i] = swatch
+    end
+
+    local function PresetButton(text, tip, set)
+        local b = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        b:SetSize(62, 24)
+        b:SetText(text)
+        PVPHUB.UI.SkinButton(b)
+        b:SetScript("OnClick", function()
+            set()
+            Changed()
+        end)
+        b:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(tip, 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        b:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        return b
+    end
+    local classic = PresetButton("Classic", "Green, blue, purple and orange, like the rest of PVPHUB", function()
+        cm.ratingColors = {}
+        for _, tier in ipairs(RATING_TIERS) do
+            cm.ratingColors[tier.min] = { unpack(tier.classic) }
+        end
+    end)
+    classic:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+    PresetButton("White", "Every rating in white (default)", function()
+        cm.ratingColors = nil
+    end):SetPoint("RIGHT", classic, "LEFT", -6, 0)
+
+    function row.Paint()
+        for i, tier in ipairs(RATING_TIERS) do
+            local r, g, b = TierRGB(tier)
+            swatches[i].fill:SetVertexColor(r, g, b, 1)
+        end
+    end
+    return row
+end
+
 local function BuildAppearancePage(f, page, width)
     local UI = PVPHUB.UI
     local cm = PVPHUB_SETTINGS.compactMode
@@ -2401,12 +2553,8 @@ local function BuildAppearancePage(f, page, width)
     local bgRow = CreateFrame("Frame", nil, page)
     bgRow:SetPoint("TOPLEFT", bgLabel, "BOTTOMLEFT", 0, -6)
     bgRow:SetSize(width, 28)
-    local swatch = CreateFrame("Button", nil, bgRow)
-    swatch:SetSize(28, 28)
+    local swatch = CreateSwatch(bgRow, 28)
     swatch:SetPoint("LEFT")
-    swatch.fill = UI.CreatePanel(swatch, "fill", "ARTWORK", 0, 6)
-    swatch.ring = UI.CreatePanel(swatch, "ring", "OVERLAY", 0, 6)
-    swatch.ring:SetVertexColor(1, 1, 1, 0.35)
     local pick = CreateFrame("Button", nil, bgRow, "UIPanelButtonTemplate")
     pick:SetSize(100, 26)
     pick:SetPoint("LEFT", swatch, "RIGHT", 10, 0)
@@ -2425,24 +2573,9 @@ local function BuildAppearancePage(f, page, width)
     local soloPicker = CreateOptionPicker(page, SOLO_BRACKETS, SOLO_BUTTON_W, SoloRanksBracket, SetSoloRanksBracket)
     soloPicker:SetPoint("TOPLEFT", soloLabel, "BOTTOMLEFT", -2, -6)
 
-    -- On a (nearly) black color the picker's wheel does nothing visible: its
-    -- brightness is at the bottom, so every hue stays black. For those it
-    -- opens at medium brightness; the saved color stays until another one is
-    -- picked, and comes back on Cancel.
-    local PICKER_DARK, PICKER_START = 0.25, 0.5
-
     local function OpenColorPicker()
         local c = cm.backgroundColor
-        local alpha = c[4] or 0.8
-        local start, picked = { c[1], c[2], c[3] }, true
-        local value = math.max(c[1], c[2], c[3])
-        if value < PICKER_DARK then
-            picked = false
-            for i = 1, 3 do
-                start[i] = value > 0 and c[i] / value * PICKER_START or PICKER_START
-            end
-        end
-        local function Apply(r, g, b, a)
+        PickColor(c, c[4] or 0.8, function(r, g, b, a)
             cm.backgroundColor = { r, g, b, a }
             PaintCompactShell()
             -- The Solo Ranks skin's pills are filled with it too
@@ -2451,22 +2584,7 @@ local function BuildAppearancePage(f, page, width)
                 pill.fill:SetVertexColor(r, g, b, a or 0.8)
             end
             page.Refresh()
-        end
-        local function FromPicker()
-            local r, g, b = ColorPickerFrame:GetColorRGB()
-            if math.max(math.abs(r - start[1]), math.abs(g - start[2]), math.abs(b - start[3])) > 0.01 then
-                picked = true
-            end
-            if not picked then r, g, b = c[1], c[2], c[3] end
-            Apply(r, g, b, ColorPickerFrame:GetColorAlpha())
-        end
-        ColorPickerFrame:SetupColorPickerAndShow({
-            swatchFunc = FromPicker,
-            opacityFunc = FromPicker,
-            cancelFunc = function() Apply(c[1], c[2], c[3], alpha) end,
-            hasOpacity = true, opacity = alpha,
-            r = start[1], g = start[2], b = start[3],
-        })
+        end)
     end
     swatch:SetScript("OnClick", OpenColorPicker)
     pick:SetScript("OnClick", OpenColorPicker)
@@ -2514,8 +2632,16 @@ local function BuildAppearancePage(f, page, width)
     end)
     UI.SkinSlider(slider)
 
+    -- Rating colors, under the font and size
+    local ratingLabel = SettingsText(page, 12, SET_MUTED)
+    ratingLabel:SetPoint("TOPLEFT", fontLabel, "BOTTOMLEFT", 0, -56)
+    ratingLabel:SetText("Rating colors")
+    local ratingRow = CreateRatingColorRow(page, width, function() page.Refresh() end)
+    ratingRow:SetPoint("TOPLEFT", ratingLabel, "BOTTOMLEFT", 0, -8)
+
     function page.Refresh()
         picker.Paint()
+        ratingRow.Paint()
         local c = cm.backgroundColor
         swatch.fill:SetVertexColor(c[1], c[2], c[3], 1)
         alphaText:SetText(string.format("%d%% opacity", math.floor((c[4] or 0.8) * 100 + 0.5)))
