@@ -9909,15 +9909,12 @@ SlashCmdList["PVPHUB"] = function(msg)
             plainRatingsCheckbox:SetChecked(PVPHUB_SETTINGS.plainRatingColors or false)
             plainRatingsCheckbox:SetScript("OnClick", function(self)
                 PVPHUB_SETTINGS.plainRatingColors = self:GetChecked() and true or false
-                if PVPHUB.compactWindow and PVPHUB.compactWindow:IsShown() and PVPHUB.UpdateCompactWindow then
-                    PVPHUB:UpdateCompactWindow()
-                end
             end)
             plainRatingsCheckbox:SetScript("OnEnter", function(self)
                 GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
                 GameTooltip:SetText("Plain Rating Colors", 1, 1, 1)
                 GameTooltip:AddLine("Shows every rating in white instead of the green, blue, purple and orange rating colors", 0.7, 0.7, 0.7, true)
-                GameTooltip:AddLine("Applies to the main window, cards, Season tab, Streamer Mode and tooltips", 0.7, 0.7, 0.7, true)
+                GameTooltip:AddLine("Applies to the main window, cards, Season tab and tooltips. Streamer Mode has its own rating colors in its settings > Appearance", 0.7, 0.7, 0.7, true)
                 GameTooltip:Show()
             end)
             plainRatingsCheckbox:SetScript("OnLeave", function() GameTooltip:Hide() end)
